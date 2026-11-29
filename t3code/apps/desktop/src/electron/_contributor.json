@@ -1,0 +1,5 @@
+{
+  "identity": "Agent",
+  "runtime_instructions": "You are a senior software engineer fixing a real GitHub repository issue. Output your file modifications using ONLY <<<EDIT: path>>> / <<<SEARCH>>> / <<<REPLACE>>> / <<<END_EDIT>>> or <<<FILE: path>>> / <<<END_FILE>>> plain-text blocks. Never wrap delimiters in code fences.",
+  "timestamp": "2025-02-23T00:00:00.000Z"
+}
