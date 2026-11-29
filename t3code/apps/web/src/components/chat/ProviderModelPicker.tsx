@@ -3,7 +3,7 @@ import {
   type ProviderDriverKind,
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
-import { memo, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import type { VariantProps } from "class-variance-authority";
 import { ChevronDownIcon } from "lucide-react";
 import { Button, buttonVariants } from "../ui/button";
@@ -19,6 +19,9 @@ import {
 } from "./providerIconUtils";
 import { setModelPickerOpen } from "../../modelPickerOpenState";
 import type { ProviderInstanceEntry } from "../../providerInstances";
+
+const STORAGE_KEY_INSTANCE = "t3code:model-picker:instanceId";
+const STORAGE_KEY_MODEL = "t3code:model-picker:model";
 
 export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
   /**
@@ -45,6 +48,74 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
 }) {
   const [uncontrolledIsMenuOpen, setUncontrolledIsMenuOpen] = useState(false);
   const isMenuOpen = props.open ?? uncontrolledIsMenuOpen;
+
+  const [hasRestored, setHasRestored] = useState(false);
+
+  // Restore selection from localStorage on mount
+  useEffect(() => {
+    if (hasRestored || props.instanceEntries.length === 0) return;
+
+    const storedInstanceId = localStorage.getItem(STORAGE_KEY_INSTANCE) as ProviderInstanceId | null;
+    const storedModel = localStorage.getItem(STORAGE_KEY_MODEL);
+
+    if (storedInstanceId && storedModel) {
+      const instanceExists = props.instanceEntries.some(
+        (entry) => entry.instanceId === storedInstanceId,
+      );
+
+      if (instanceExists) {
+        if (storedInstanceId !== props.activeInstanceId || storedModel !== props.model) {
+          props.onInstanceModelChange(storedInstanceId, storedModel);
+        }
+      } else {
+        // If the persisted provider is no longer available, fall back to the first available provider
+        const firstInstance = props.instanceEntries[0];
+        const firstModel = props.modelOptionsByInstance.get(firstInstance.instanceId)?.[0]?.slug;
+        if (firstInstance && firstModel) {
+          props.onInstanceModelChange(firstInstance.instanceId, firstModel);
+        }
+      }
+    }
+    setHasRestored(true);
+  }, [
+    props.instanceEntries,
+    props.modelOptionsByInstance,
+    props.activeInstanceId,
+    props.model,
+    props.onInstanceModelChange,
+    hasRestored,
+  ]);
+
+  // Sync selection across tabs
+  useEffect(() => {
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEY_INSTANCE || e.key === STORAGE_KEY_MODEL) {
+        const storedInstanceId = localStorage.getItem(
+          STORAGE_KEY_INSTANCE,
+        ) as ProviderInstanceId | null;
+        const storedModel = localStorage.getItem(STORAGE_KEY_MODEL);
+
+        if (storedInstanceId && storedModel) {
+          const instanceExists = props.instanceEntries.some(
+            (entry) => entry.instanceId === storedInstanceId,
+          );
+          if (
+            instanceExists &&
+            (storedInstanceId !== props.activeInstanceId || storedModel !== props.model)
+          ) {
+            props.onInstanceModelChange(storedInstanceId, storedModel);
+          }
+        }
+      }
+    };
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, [
+    props.instanceEntries,
+    props.activeInstanceId,
+    props.model,
+    props.onInstanceModelChange,
+  ]);
 
   // Resolve the active instance entry by exact routing key. The composer
   // resolves fallbacks before rendering this component; if the selected
@@ -86,11 +157,29 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
     };
   }, [isMenuOpen]);
 
-  const handleInstanceModelChange = (instanceId: ProviderInstanceId, model: string) => {
-    if (props.disabled) return;
-    props.onInstanceModelChange(instanceId, model);
+  const handleInstanceModelChange = useCallback(
+    (instanceId: ProviderInstanceId, model: string) => {
+      if (props.disabled) return;
+      localStorage.setItem(STORAGE_KEY_INSTANCE, instanceId);
+      localStorage.setItem(STORAGE_KEY_MODEL, model);
+      props.onInstanceModelChange(instanceId, model);
+      setIsMenuOpen(false);
+    },
+    [props.disabled, props.onInstanceModelChange],
+  );
+
+  const handleReset = useCallback(() => {
+    localStorage.removeItem(STORAGE_KEY_INSTANCE);
+    localStorage.removeItem(STORAGE_KEY_MODEL);
+    if (props.instanceEntries.length > 0) {
+      const firstInstance = props.instanceEntries[0];
+      const firstModel = props.modelOptionsByInstance.get(firstInstance.instanceId)?.[0]?.slug;
+      if (firstInstance && firstModel) {
+        props.onInstanceModelChange(firstInstance.instanceId, firstModel);
+      }
+    }
     setIsMenuOpen(false);
-  };
+  }, [props.instanceEntries, props.modelOptionsByInstance, props.onInstanceModelChange]);
 
   return (
     <Popover
@@ -169,18 +258,30 @@ export const ProviderModelPicker = memo(function ProviderModelPicker(props: {
         align="start"
         className="border-0 bg-transparent p-0 shadow-none before:hidden [--viewport-inline-padding:0] *:data-[slot=popover-viewport]:p-0"
       >
-        <ModelPickerContent
-          activeInstanceId={activeInstanceId}
-          model={props.model}
-          lockedProvider={props.lockedProvider}
-          lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
-          instanceEntries={props.instanceEntries}
-          {...(props.keybindings ? { keybindings: props.keybindings } : {})}
-          modelOptionsByInstance={props.modelOptionsByInstance}
-          terminalOpen={props.terminalOpen ?? false}
-          onRequestClose={() => setIsMenuOpen(false)}
-          onInstanceModelChange={handleInstanceModelChange}
-        />
+        <div className="flex flex-col overflow-hidden rounded-md border bg-popover shadow-md">
+          <ModelPickerContent
+            activeInstanceId={activeInstanceId}
+            model={props.model}
+            lockedProvider={props.lockedProvider}
+            lockedContinuationGroupKey={props.lockedContinuationGroupKey ?? null}
+            instanceEntries={props.instanceEntries}
+            {...(props.keybindings ? { keybindings: props.keybindings } : {})}
+            modelOptionsByInstance={props.modelOptionsByInstance}
+            terminalOpen={props.terminalOpen ?? false}
+            onRequestClose={() => setIsMenuOpen(false)}
+            onInstanceModelChange={handleInstanceModelChange}
+          />
+          <div className="border-t p-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-8 w-full justify-start px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+              onClick={handleReset}
+            >
+              Reset to default
+            </Button>
+          </div>
+        </div>
       </PopoverPopup>
     </Popover>
   );

@@ -307,7 +307,118 @@ function getModelPickerListText() {
 }
 
 function getVisibleModelNames() {
-  return Array.from(getModelPickerListElement().querySelectorAll<HTMLDivElement>("div.font-medium"))
+  return Array.from(getModelPickerListElement().querySelectorAll(".model-picker-row")).map(
+    (el) => el.textContent ?? "",
+  );
+}
+
+describe("ProviderModelPicker persistence", () => {
+  beforeEach(() => {
+    localStorage.clear();
+  });
+
+  it("persists selection to localStorage and restores it", async () => {
+    const { onInstanceModelChange, cleanup } = await mountPicker({
+      model: "gpt-5-codex",
+      lockedProvider: null,
+    });
+
+    // Open picker
+    const trigger = page.getByRole("button", { name: /GPT-5 Codex/i });
+    await trigger.click();
+
+    // Select another model (Claude Opus 4.6)
+    const claudeOption = page.getByText("Claude Opus 4.6");
+    await claudeOption.click();
+
+    expect(onInstanceModelChange).toHaveBeenCalledWith(CLAUDE_INSTANCE_ID, "claude-opus-4-6");
+
+    // Check localStorage
+    expect(localStorage.getItem("t3code:model-picker:instanceId")).toBe(CLAUDE_INSTANCE_ID);
+    expect(localStorage.getItem("t3code:model-picker:model")).toBe("claude-opus-4-6");
+
+    await cleanup();
+
+    // Remount with different initial props, should restore from localStorage
+    const { onInstanceModelChange: onInstanceModelChange2, cleanup: cleanup2 } = await mountPicker({
+      activeInstanceId: CODEX_INSTANCE_ID,
+      model: "gpt-5-codex",
+      lockedProvider: null,
+    });
+
+    // Since it restores on mount, it should call onInstanceModelChange
+    expect(onInstanceModelChange2).toHaveBeenCalledWith(CLAUDE_INSTANCE_ID, "claude-opus-4-6");
+
+    await cleanup2();
+  });
+
+  it("falls back to first available provider if persisted provider is missing", async () => {
+    // Set invalid provider in localStorage
+    localStorage.setItem("t3code:model-picker:instanceId", "non-existent");
+    localStorage.setItem("t3code:model-picker:model", "some-model");
+
+    const { onInstanceModelChange, cleanup } = await mountPicker({
+      activeInstanceId: CLAUDE_INSTANCE_ID,
+      model: "claude-opus-4-6",
+      lockedProvider: null,
+    });
+
+    // Should fall back to first available (Codex)
+    expect(onInstanceModelChange).toHaveBeenCalledWith(CODEX_INSTANCE_ID, "gpt-5-codex");
+
+    await cleanup();
+  });
+
+  it("resets selection when Reset to default is clicked", async () => {
+    localStorage.setItem("t3code:model-picker:instanceId", CLAUDE_INSTANCE_ID);
+    localStorage.setItem("t3code:model-picker:model", "claude-opus-4-6");
+
+    const { onInstanceModelChange, cleanup } = await mountPicker({
+      activeInstanceId: CLAUDE_INSTANCE_ID,
+      model: "claude-opus-4-6",
+      lockedProvider: null,
+    });
+
+    // Open picker
+    const trigger = page.getByRole("button", { name: /Claude Opus 4.6/i });
+    await trigger.click();
+
+    // Click Reset to default
+    const resetButton = page.getByRole("button", { name: /Reset to default/i });
+    await resetButton.click();
+
+    // localStorage should be cleared
+    expect(localStorage.getItem("t3code:model-picker:instanceId")).toBeNull();
+    expect(localStorage.getItem("t3code:model-picker:model")).toBeNull();
+
+    // Should revert to first available (Codex)
+    expect(onInstanceModelChange).toHaveBeenCalledWith(CODEX_INSTANCE_ID, "gpt-5-codex");
+
+    await cleanup();
+  });
+
+  it("syncs selection across tabs via storage event", async () => {
+    const { onInstanceModelChange, cleanup } = await mountPicker({
+      activeInstanceId: CODEX_INSTANCE_ID,
+      model: "gpt-5-codex",
+      lockedProvider: null,
+    });
+
+    // Simulate storage event from another tab
+    localStorage.setItem("t3code:model-picker:instanceId", CLAUDE_INSTANCE_ID);
+    localStorage.setItem("t3code:model-picker:model", "claude-opus-4-6");
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: "t3code:model-picker:instanceId",
+        newValue: CLAUDE_INSTANCE_ID,
+      }),
+    );
+
+    expect(onInstanceModelChange).toHaveBeenCalledWith(CLAUDE_INSTANCE_ID, "claude-opus-4-6");
+
+    await cleanup();
+  });
+});torAll<HTMLDivElement>("div.font-medium"))
     .map((element) => element.textContent?.replace(/New$/u, "").trim() ?? "")
     .filter((text) => text.length > 0);
 }
