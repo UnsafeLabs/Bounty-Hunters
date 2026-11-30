@@ -1242,6 +1242,12 @@
     "last_pr": "2026-09-22T04:51:17.193Z"
   },
   {
+    "username": "pethapixels-create",
+    "total_prs": 5,
+    "first_pr": "2026-11-30T13:34:23.566Z",
+    "last_pr": "2026-11-30T15:07:35.529Z"
+  },
+  {
     "username": "spqrcode",
     "total_prs": 4,
     "first_pr": "2026-05-14T12:12:04.319Z",
@@ -1414,12 +1420,6 @@
     "total_prs": 4,
     "first_pr": "2026-10-24T06:29:21.914Z",
     "last_pr": "2026-10-26T16:14:21.254Z"
-  },
-  {
-    "username": "pethapixels-create",
-    "total_prs": 4,
-    "first_pr": "2026-11-30T13:34:23.566Z",
-    "last_pr": "2026-11-30T14:45:35.270Z"
   },
   {
     "username": "AidenPeerce",
