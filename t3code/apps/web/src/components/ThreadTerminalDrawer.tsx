@@ -21,6 +21,7 @@ import {
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { type TerminalContextSelection } from "~/lib/terminalContext";
 import { openInPreferredEditor } from "../editorPreferences";
+import { terminalClipboardShortcutAction } from "../lib/terminalClipboardShortcut";
 import {
   collectWrappedTerminalLinkLine,
   extractTerminalLinks,
@@ -441,6 +442,40 @@ export function TerminalViewport({
         event.preventDefault();
         event.stopPropagation();
         void sendTerminalInput(deleteData, "Failed to delete terminal input");
+        return false;
+      }
+
+      const clipboardAction = terminalClipboardShortcutAction(event, terminal.hasSelection());
+      if (clipboardAction === "copy") {
+        const selectionText = terminal.getSelection();
+        if (selectionText.length > 0) {
+          event.preventDefault();
+          event.stopPropagation();
+          void navigator.clipboard.writeText(selectionText).catch((error: unknown) => {
+            writeSystemMessage(
+              terminal,
+              error instanceof Error ? error.message : "Failed to copy selection",
+            );
+          });
+          return false;
+        }
+      }
+      if (clipboardAction === "paste") {
+        event.preventDefault();
+        event.stopPropagation();
+        void navigator.clipboard
+          .readText()
+          .then((text) => {
+            if (text.length > 0) {
+              void sendTerminalInput(text, "Failed to paste clipboard");
+            }
+          })
+          .catch((error: unknown) => {
+            writeSystemMessage(
+              terminal,
+              error instanceof Error ? error.message : "Failed to read clipboard",
+            );
+          });
         return false;
       }
 
