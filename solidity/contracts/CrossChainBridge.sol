@@ -8,7 +8,15 @@ contract CrossChainBridge {
     address public validator;
     uint256 public nonce;
 
+    // Per-sender nonce to prevent same-chain replay of a signed transfer.
+    mapping(address => uint256) public nonces;
+
     mapping(bytes32 => bool) public processedTransfers;
+
+    // EIP-712 domain fields.
+    bytes32 public immutable DOMAIN_SEPARATOR;
+    bytes32 public constant TRANSFER_TYPEHASH =
+        keccak256("Transfer(address recipient,uint256 amount,uint256 nonce)");
 
     event TransferInitiated(address indexed sender, uint256 amount, uint256 targetChain, uint256 nonce);
     event TransferProcessed(bytes32 indexed transferHash, address indexed recipient, uint256 amount);
@@ -16,6 +24,20 @@ contract CrossChainBridge {
     constructor(address _bridgeToken, address _validator) {
         bridgeToken = IERC20(_bridgeToken);
         validator = _validator;
+
+        // EIP-712 domain separator binds signatures to this contract, this
+        // chain, and a name/version. Recomputing it on-chain (rather than
+        // caching at construction) keeps it correct across proxy upgrades
+        // because it is derived from the live implementation's address.
+        DOMAIN_SEPARATOR = keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256(bytes("CrossChainBridge")),
+                keccak256(bytes("1")),
+                block.chainid,
+                address(this)
+            )
+        );
     }
 
     function initiateTransfer(uint256 amount, uint256 targetChain) external {
@@ -24,34 +46,49 @@ contract CrossChainBridge {
         emit TransferInitiated(msg.sender, amount, targetChain, nonce++);
     }
 
-    // BUG: No chain ID in hash — cross-chain replay possible
-    // BUG: No nonce per sender — same-chain replay possible
-    // BUG: No contract address in hash — replay after upgrade possible
     function processTransfer(
         address recipient,
         uint256 amount,
         uint256 transferNonce,
         bytes calldata signature
     ) external {
-        bytes32 transferHash = keccak256(abi.encodePacked(
-            recipient,
-            amount,
-            transferNonce
-            // Missing: block.chainid
-            // Missing: address(this)
-        ));
+        require(transferNonce == nonces[recipient], "Invalid nonce");
 
-        require(!processedTransfers[transferHash], "Already processed");
-        require(verifySignature(transferHash, signature), "Invalid signature");
+        bytes32 structHash = keccak256(
+            abi.encode(TRANSFER_TYPEHASH, recipient, amount, transferNonce)
+        );
+        bytes32 digest = keccak256(
+            abi.encodePacked("\x19\x01", _domainSeparator(), structHash)
+        );
 
-        processedTransfers[transferHash] = true;
+        // The digest already commits to block.chainid and address(this) via the
+        // domain separator, so a signature valid on one chain/contract cannot be
+        // replayed on another. The per-sender nonce blocks same-chain replay.
+        require(!processedTransfers[digest], "Already processed");
+        require(verifySignature(digest, signature), "Invalid signature");
+
+        processedTransfers[digest] = true;
+        nonces[recipient] = transferNonce + 1;
         bridgeToken.transfer(recipient, amount);
 
-        emit TransferProcessed(transferHash, recipient, amount);
+        emit TransferProcessed(digest, recipient, amount);
     }
 
-    // BUG: Does not check for zero-address return from ecrecover
-    function verifySignature(bytes32 hash, bytes calldata signature) public view returns (bool) {
+    // Recompute the EIP-712 domain separator from live values so it stays
+    // correct after a proxy upgrade changes the implementation address.
+    function _domainSeparator() internal view returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256(bytes("CrossChainBridge")),
+                keccak256(bytes("1")),
+                block.chainid,
+                address(this)
+            )
+        );
+    }
+
+    function verifySignature(bytes32 digest, bytes calldata signature) public view returns (bool) {
         require(signature.length == 65, "Invalid signature length");
 
         bytes32 r;
@@ -66,12 +103,11 @@ contract CrossChainBridge {
 
         if (v < 27) v += 27;
 
-        address recovered = ecrecover(
-            keccak256(abi.encodePacked("\x19Ethereum Signed Message:\n32", hash)),
-            v, r, s
-        );
+        address recovered = ecrecover(digest, v, r, s);
 
-        // BUG: Missing require(recovered != address(0))
+        // Reject the zero-address sentinel returned by ecrecover on malformed
+        // input, and require the recovered signer to be the validator.
+        require(recovered != address(0), "Invalid signature");
         return recovered == validator;
     }
 
