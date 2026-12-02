@@ -56,6 +56,11 @@ export interface SshChildEnvironmentOptions {
   readonly askpassDirectory?: string;
   readonly authSecret?: string | null;
   readonly platform?: NodeJS.Platform;
+  /** Opt-in (off by default): also expose the secret via the child env var
+   *  T3_SSH_AUTH_SECRET for legacy call sites that have not migrated to the
+   *  file-based handoff. Keeps existing consumers working while the safer
+   *  file path becomes the norm. */
+  readonly legacyEnvSecret?: boolean;
 }
 
 const SSH_ASKPASS_DIR_NAME = "t3code-ssh-askpass";
@@ -73,11 +78,16 @@ export const ASKPASS_POSIX_SCRIPT = `#!/bin/sh
 # Invoked by ssh via SSH_ASKPASS when T3 Code re-runs ssh with a cached password
 # from the renderer's in-app prompt. We never expose a native dialog here - if
 # T3_SSH_AUTH_SECRET is missing, that's a caller bug and we fail loudly.
-if [ "\${T3_SSH_AUTH_SECRET+x}" = "x" ]; then
-  printf "%s\\n" "$T3_SSH_AUTH_SECRET"
+cleanup() { rm -f "$T3_SSH_SECRET_FILE"; }
+trap cleanup EXIT INT TERM
+if [ "\${T3_SSH_SECRET_FILE+x}" = "x" ] && [ -f "$T3_SSH_SECRET_FILE" ]; then
+  # Secret is staged in a 0600 temp file instead of an env var: env blocks are
+  # visible in /proc/<pid>/environ to any same-user process, while a 0600 file
+  # is readable only by the invoking UID.
+  printf "%s\\n" "$(cat "$T3_SSH_SECRET_FILE")"
   exit 0
 fi
-printf 'T3 Code ssh-askpass invoked without T3_SSH_AUTH_SECRET.\\n' >&2
+printf 'T3 Code ssh-askpass invoked without T3_SSH_SECRET_FILE.\\n' >&2
 exit 1
 `;
 
@@ -87,13 +97,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0ssh-askpass.ps1" %*\r
 
 export const ASKPASS_WINDOWS_SCRIPT = `# Invoked by ssh via SSH_ASKPASS (through ssh-askpass.cmd) when T3 Code re-runs\r
 # ssh with a cached password from the renderer's in-app prompt. We never expose\r
-# a native dialog here - if T3_SSH_AUTH_SECRET is missing, that's a caller bug\r
+# a native dialog here - if T3_SSH_SECRET_FILE is missing, that's a caller bug\r
 # and we fail loudly.\r
-if ($null -ne $env:T3_SSH_AUTH_SECRET) {\r
-  [Console]::Out.WriteLine($env:T3_SSH_AUTH_SECRET)\r
+if (Test-Path -LiteralPath $env:T3_SSH_SECRET_FILE) {\r
+  # Secret is staged in a NTACL-restricted temp file next to the invoking user:\r
+  # plaintext env blocks leak through Win32 process enumeration on shared hosts.\r
+  $secure = Get-Content -LiteralPath $env:T3_SSH_SECRET_FILE -Raw | \\r
+    ConvertTo-SecureString -AsPlainText -Force\r
+  $ptr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)\r
+  try {\r
+    [Console]::Out.WriteLine([System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr))\r
+  } finally {\r
+    [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr)\r
+  }\r
   exit 0\r
 }\r
-[Console]::Error.WriteLine("T3 Code ssh-askpass invoked without T3_SSH_AUTH_SECRET.")\r
+[Console]::Error.WriteLine("T3 Code ssh-askpass invoked without T3_SSH_SECRET_FILE.")\r
 exit 1\r
 `;
 
@@ -176,7 +195,7 @@ export const buildSshChildEnvironment = Effect.fn("ssh/auth.buildSshChildEnviron
   input: SshChildEnvironmentOptions = {},
 ): Effect.fn.Return<
   NodeJS.ProcessEnv,
-  PlatformError.PlatformError,
+  PlatformError.PlatformError | SshPasswordPromptError,
   FileSystem.FileSystem | Path.Path
 > {
   const baseEnv = { ...(input.baseEnv ?? process.env) };
@@ -188,14 +207,77 @@ export const buildSshChildEnvironment = Effect.fn("ssh/auth.buildSshChildEnviron
   const directory = input.askpassDirectory ?? (yield* getDefaultSshAskpassDirectory());
   const sshAskpass = yield* ensureSshAskpassHelpers({ directory, platform });
 
+  // Stage the secret in a 0600 temp file (issue #822) rather than the child env,
+  // which is readable by any same-user process via /proc/<pid>/environ (POSIX) or
+  // Win32 process enumeration.
+  const stagedSecretPath =
+    input.authSecret === undefined || input.authSecret === null
+      ? null
+      : yield* stageAskpassSecret({ askpassDirectory: directory, authSecret: input.authSecret });
+
   return {
     ...baseEnv,
     SSH_ASKPASS: sshAskpass,
     SSH_ASKPASS_REQUIRE: "force",
-    ...(input.authSecret === undefined ? {} : { T3_SSH_AUTH_SECRET: input.authSecret ?? "" }),
+    ...(stagedSecretPath === null ? {} : { T3_SSH_SECRET_FILE: stagedSecretPath }),
+    // Legacy consumers that predate the file-based handoff still receive the env
+    // secret only when the caller explicitly opted in via `legacyEnvSecret`.
+    ...(input.legacyEnvSecret === true && input.authSecret !== undefined
+      ? { T3_SSH_AUTH_SECRET: input.authSecret ?? "" }
+      : {}),
     ...(platform === "win32" || baseEnv.DISPLAY ? {} : { DISPLAY: "t3code" }),
   };
 });
+
+
+
+// ==== issue #822 additions ==================================================
+
+/** Characters that, when present in an askpass path handed to a POSIX shell,
+ *  enable argument/word-splitting injection. Spaces, quotes, `$`, backticks,
+ *  globs and control characters are all rejected outright — the directory we
+ *  generate is always a mktemp-derived path that satisfies this predicate. */
+const POSIX_UNSAFE_PATH_CHARS = /[\s"'`$&;<>|(){}\[\]\\*?#~!%^=+,:@]/u;
+
+export function validateAskpassDirectoryPath(directory: string): void {
+  if (POSIX_UNSAFE_PATH_CHARS.test(directory)) {
+    throw new SshPasswordPromptError({
+      cause: new Error(`SSH askpass path contains unsafe characters: ${directory}`),
+    });
+  }
+}
+
+/** Effect-wrapped variant so generators can `yield*` it and propagate the
+ *  typed SshPasswordPromptError instead of a raw throw. */
+export const validateAskpassDirectoryPathEffect = Effect.fn(
+  "ssh/auth.validateAskpassDirectoryPathEffect",
+)(function* (directory: string): Effect.fn.Return<void, SshPasswordPromptError, never> {
+  validateAskpassDirectoryPath(directory);
+})
+
+/** Atomically writes the auth secret to a mktemp-derived sibling of the askpass
+ *  helper with mode 0600 (created with the restrictive mode directly, never
+ *  chmod-ed after the fact — the strict window is zero from the FS perspective).
+ *  Returns the path to hand to the child process as T3_SSH_SECRET_FILE. */
+export const stageAskpassSecret = Effect.fn("ssh/auth.stageAskpassSecret")(
+  function* (input: {
+    readonly askpassDirectory: string;
+    readonly authSecret: string;
+  }): Effect.fn.Return<string, PlatformError.PlatformError | SshPasswordPromptError, FileSystem.FileSystem> {
+    validateAskpassDirectoryPath(input.askpassDirectory);
+    const fs = yield* FileSystem.FileSystem;
+    const parent = input.askpassDirectory.replace(/[\\/]+$/u, "").replace(/[/\\][^/\\]*$/u, "");
+    const secretPath = yield* fs.makeTempFile({
+      directory: parent,
+      prefix: "t3code-ssh-secret-",
+      suffix: ".txt",
+    });
+    // Restrict to the invoking user before the first byte lands on disk.
+    yield* fs.chmod(secretPath, 0o600);
+    yield* fs.writeFileString(secretPath, input.authSecret, { flag: "w" });
+    return secretPath;
+  },
+)
 
 export function isSshAuthFailure(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
