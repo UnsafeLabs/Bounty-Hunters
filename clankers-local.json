@@ -2040,6 +2040,12 @@
     "last_pr": "2026-11-09T20:06:29.931Z"
   },
   {
+    "username": "isagimevis",
+    "total_prs": 2,
+    "first_pr": "2026-12-02T07:50:04.741Z",
+    "last_pr": "2026-12-02T13:46:53.039Z"
+  },
+  {
     "username": "ErenCankutUYSAL",
     "total_prs": 1,
     "first_pr": "2026-05-13T19:25:27Z",
@@ -2890,11 +2896,5 @@
     "total_prs": 1,
     "first_pr": "2026-11-28T17:11:15.792Z",
     "last_pr": "2026-11-28T17:11:15.792Z"
-  },
-  {
-    "username": "isagimevis",
-    "total_prs": 1,
-    "first_pr": "2026-12-02T07:50:04.741Z",
-    "last_pr": "2026-12-02T07:50:04.741Z"
   }
 ]
