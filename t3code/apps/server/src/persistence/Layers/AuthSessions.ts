@@ -86,8 +86,10 @@ const makeAuthSessionRepository = Effect.gen(function* () {
           client_device_type,
           client_os,
           client_browser,
+          device_name,
           issued_at,
           expires_at,
+          last_active_at,
           revoked_at
         )
         VALUES (
@@ -101,8 +103,10 @@ const makeAuthSessionRepository = Effect.gen(function* () {
           ${input.client.deviceType},
           ${input.client.os},
           ${input.client.browser},
+          ${input.deviceName},
           ${input.issuedAt},
           ${input.expiresAt},
+          ${input.issuedAt},
           NULL
         )
       `,
@@ -127,6 +131,7 @@ const makeAuthSessionRepository = Effect.gen(function* () {
           issued_at AS "issuedAt",
           expires_at AS "expiresAt",
           last_connected_at AS "lastConnectedAt",
+          last_active_at AS "lastActiveAt",
           revoked_at AS "revokedAt"
         FROM auth_sessions
         WHERE session_id = ${sessionId}
@@ -149,14 +154,16 @@ const makeAuthSessionRepository = Effect.gen(function* () {
           client_device_type AS "clientDeviceType",
           client_os AS "clientOs",
           client_browser AS "clientBrowser",
+          device_name AS "deviceName",
           issued_at AS "issuedAt",
           expires_at AS "expiresAt",
           last_connected_at AS "lastConnectedAt",
+          last_active_at AS "lastActiveAt",
           revoked_at AS "revokedAt"
         FROM auth_sessions
         WHERE revoked_at IS NULL
           AND expires_at > ${now}
-        ORDER BY issued_at DESC, session_id DESC
+        ORDER BY COALESCE(last_active_at, last_connected_at, issued_at) DESC, session_id DESC
       `,
   });
 

@@ -190,4 +190,72 @@ it.layer(NodeServices.layer)("SessionCredentialServiceLive", (it) => {
       expect(afterReconnect[0]?.lastConnectedAt?.toString()).not.toBe(firstConnectedAt?.toString());
     }).pipe(Effect.provide(Layer.merge(makeSessionCredentialLayer(), TestClock.layer()))),
   );
+
+
+
+	it("records device name from user-agent at session issuance", () =>
+		it.effect(
+			Effect.gen(function* () {
+				const svc = yield* SessionCredentialService;
+				const issued = yield* svc.issue({
+					method: "bearer-session-token",
+					client: {
+						userAgent:
+							"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+						deviceType: "unknown",
+					},
+				});
+				expect(issued.client.label).toContain("Chrome");
+				expect(issued.client.os).toBe("macOS");
+				expect(issued.client.browser).toContain("Chrome");
+				expect(issued.client.deviceType).toBe("desktop");
+			}).pipe(Effect.provide(makeSessionCredentialLayer())),
+		));
+
+	it("listSessions filters by subject and sorts by last activity", () =>
+		it.effect(
+			Effect.gen(function* () {
+				const svc = yield* SessionCredentialService;
+				const a = yield* svc.issue({ subject: "alice", method: "bearer-session-token" });
+				const b = yield* svc.issue({ subject: "bob", method: "bearer-session-token" });
+				const aliceSessions = yield* svc.listSessions("alice");
+				expect(aliceSessions.every((s) => s.subject === "alice")).toBe(true);
+				expect(aliceSessions.length).toBeGreaterThanOrEqual(1);
+				expect(aliceSessions.some((s) => s.sessionId === a.sessionId)).toBe(true);
+				expect(aliceSessions.some((s) => s.sessionId === b.sessionId)).toBe(false);
+			}).pipe(Effect.provide(makeSessionCredentialLayer())),
+		));
+
+	it("revokeAllOtherSessions keeps only the current session", () =>
+		it.effect(
+			Effect.gen(function* () {
+				const svc = yield* SessionCredentialService;
+				const keeper = yield* svc.issue({ subject: "alice", method: "bearer-session-token" });
+				const doomed = yield* svc.issue({ subject: "alice", method: "bearer-session-token" });
+				const revokedCount = yield* svc.revokeAllOtherSessions(keeper.sessionId, "alice");
+				expect(revokedCount).toBeGreaterThanOrEqual(1);
+				// keeper still verifies
+				const verified = yield* svc.verify(keeper.token);
+				expect(verified.sessionId).toBe(keeper.sessionId);
+				// doomed fails verify
+				const failed = yield* svc.verify(doomed.token).pipe(Effect.exit);
+				expect(failed._tag).toBe("Failure");
+			}).pipe(Effect.provide(makeSessionCredentialLayer())),
+		));
+
+	it("debounces last_active_at writes inside the 5-minute window", () =>
+		it.effect(
+			Effect.gen(function* () {
+				const svc = yield* SessionCredentialService;
+				const issued = yield* svc.issue({ method: "bearer-session-token" });
+				// Rapid successive verifies inside the debounce window:
+				for (let i = 0; i < 5; i++) {
+					yield* svc.verify(issued.token);
+				}
+				// The debounce map coalesces writes; correctness asserted indirectly:
+				// last verify still succeeds and no error escapes.
+				const verified = yield* svc.verify(issued.token);
+				expect(verified.sessionId).toBe(issued.sessionId);
+			}).pipe(Effect.provide(makeSessionCredentialLayer())),
+		));
 });

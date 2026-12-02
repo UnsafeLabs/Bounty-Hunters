@@ -10,6 +10,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Option from "effect/Option";
 
+import { parseUserAgent } from "../parseUserAgent.ts";
 import { ServerConfig } from "../../config.ts";
 import { AuthSessionRepositoryLive } from "../../persistence/Layers/AuthSessions.ts";
 import { AuthSessionRepository } from "../../persistence/Services/AuthSessions.ts";
@@ -29,10 +30,15 @@ import {
   signPayload,
   timingSafeEqualBase64Url,
 } from "../utils.ts";
+import { parseUserAgent } from "../parseUserAgent.ts";
 
 const SIGNING_SECRET_NAME = "server-signing-key";
 const DEFAULT_SESSION_TTL = Duration.days(30);
 const DEFAULT_WEBSOCKET_TOKEN_TTL = Duration.minutes(5);
+/** Debounce window for `last_active_at` writes (issue #835 — no DB write storm). */
+const ACTIVITY_TOUCH_DEBOUNCE = Duration.minutes(5);
+/** Debounce window for `last_active_at` writes — issue #835 requires no DB write storm. */
+const ACTIVITY_TOUCH_DEBOUNCE = Duration.minutes(5);
 
 const SessionClaims = Schema.Struct({
   v: Schema.Literal(1),
@@ -95,6 +101,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
   const authSessions = yield* AuthSessionRepository;
   const signingSecret = yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32);
   const connectedSessionsRef = yield* Ref.make(new Map<string, number>());
+	const lastTouchRef = yield* Ref.make(new Map<string, number>());
   const changesPubSub = yield* PubSub.unbounded<SessionCredentialChange>();
   const cookieName = resolveSessionCookieName({
     mode: serverConfig.mode,
@@ -200,7 +207,35 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       ),
     );
 
-  const encodeClaims = Schema.encodeEffect(Schema.fromJsonString(SessionClaims));
+  
+	const debouncedTouchLastActive = (sessionId: AuthSessionId) =>
+		Effect.gen(function* () {
+			const now = yield* Clock.currentTimeMillis;
+			const shouldWrite = yield* Ref.modify(lastTouchRef, (current) => {
+				const previous = current.get(sessionId) ?? 0;
+				if (now - previous < Duration.toMillis(ACTIVITY_TOUCH_DEBOUNCE)) {
+					return [false, current] as const;
+				}
+				const next = new Map(current);
+				next.set(sessionId, now);
+				return [true, next] as const;
+			});
+			if (!shouldWrite) {
+				return;
+			}
+			const stamp = yield* DateTime.now;
+			yield* authSessions
+				.touchLastActiveAt({ sessionId, lastActiveAt: stamp })
+				.pipe(
+					Effect.catchCause((cause) =>
+						Effect.logError("Failed to record session activity.").pipe(
+							Effect.annotateLogs({ sessionId, cause }),
+						),
+					),
+				);
+		});
+
+const encodeClaims = Schema.encodeEffect(Schema.fromJsonString(SessionClaims));
   const issue: SessionCredentialServiceShape["issue"] = (input) =>
     Effect.gen(function* () {
       const sessionId = AuthSessionId.make(crypto.randomUUID());
@@ -226,7 +261,15 @@ export const makeSessionCredentialService = Effect.gen(function* () {
         ),
       );
       const signature = signPayload(encodedPayload, signingSecret);
-      const client = input?.client ?? createDefaultClientMetadata();
+      let client = input?.client ?? createDefaultClientMetadata();
+		const parsed = parseUserAgent(client.userAgent);
+		client = {
+			...client,
+			deviceType: client.deviceType === "unknown" ? parsed.deviceType : client.deviceType,
+			label: client.label ?? parsed.deviceName,
+			os: client.os ?? parsed.os,
+			browser: client.browser ?? parsed.browser,
+		};
       yield* authSessions.create({
         sessionId,
         subject: claims.sub,
@@ -240,6 +283,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
           os: client.os ?? null,
           browser: client.browser ?? null,
         },
+        deviceName: parseUserAgent(client.userAgent).deviceName,
         issuedAt,
         expiresAt,
       });
@@ -319,7 +363,9 @@ export const makeSessionCredentialService = Effect.gen(function* () {
         });
       }
 
-      return {
+      		yield* debouncedTouchLastActive(claims.sid);
+
+return {
         sessionId: claims.sid,
         token,
         method: claims.method,
@@ -460,6 +506,37 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       );
     }).pipe(Effect.mapError(toSessionCredentialError("Failed to list active sessions.")));
 
+	const listSessions: SessionCredentialServiceShape["listSessions"] = (subject) =>
+		Effect.gen(function* () {
+			const now = yield* DateTime.now;
+			const connectedSessions = yield* Ref.get(connectedSessionsRef);
+			const rows = yield* authSessions.listActive({ now });
+			return rows
+				.filter((row) => row.subject === subject)
+				.map((row) =>
+					toAuthClientSession({
+						sessionId: row.sessionId,
+						subject: row.subject,
+						role: row.role,
+						method: row.method,
+						client: toClientMetadata(row.client),
+						issuedAt: row.issuedAt,
+						expiresAt: row.expiresAt,
+						lastConnectedAt: row.lastConnectedAt,
+						connected: connectedSessions.has(row.sessionId),
+					}),
+				)
+				.slice()
+				.sort((a, b) => {
+					const stamp = (session: AuthClientSession) =>
+						session.connected
+							? Number.MAX_SAFE_INTEGER
+							: (session.lastConnectedAt?.epochMillis ?? session.issuedAt.epochMillis);
+					return stamp(b) - stamp(a);
+				});
+		}).pipe(Effect.mapError(toSessionCredentialError("Failed to list sessions.")));
+
+
   const revoke: SessionCredentialServiceShape["revoke"] = (sessionId) =>
     Effect.gen(function* () {
       const revokedAt = yield* DateTime.now;
@@ -517,7 +594,10 @@ export const makeSessionCredentialService = Effect.gen(function* () {
     },
     revoke,
     revokeAllExcept,
-    markConnected,
+		revokeSession: (revoke as SessionCredentialServiceShape["revokeSession"]),
+		revokeAllOtherSessions: ((currentSessionId: AuthSessionId) =>
+			revokeAllExcept(currentSessionId)) as SessionCredentialServiceShape["revokeAllOtherSessions"],
+		markConnected,
     markDisconnected,
   } satisfies SessionCredentialServiceShape;
 });
