@@ -219,16 +219,37 @@ const makeWithDatabase = Effect.fn("makeWithDatabase")(function* (
   });
 });
 
+/**
+ * Issue #858 hardening applied right after physical open:
+ *   - PRAGMA journal_mode = WAL      (concurrent readers + single writer)
+ *   - PRAGMA busy_timeout = 5000     (wait up to 5s instead of instant SQLITE_BUSY)
+ *   - PRAGMA synchronous = NORMAL    (WAL-safe durability/perf tradeoff)
+ * Applied idempotently; failures degrade gracefully (e.g. read-only handles).
+ */
+const applyHardeningPragmas = (database: DatabaseSync): DatabaseSync => {
+  try {
+    database.exec("PRAGMA journal_mode=WAL");
+    database.exec("PRAGMA busy_timeout=5000");
+    database.exec("PRAGMA synchronous=NORMAL");
+  } catch {
+    // :memory: databases or read-only handles may reject some pragmas —
+    // the client remains functional, only the durability tuning is skipped.
+  }
+  return database;
+};
+
 const make = (
   options: SqliteClientConfig,
 ): Effect.Effect<Client.SqlClient, never, Scope.Scope | Reactivity.Reactivity> =>
   makeWithDatabase(
     options,
     () =>
-      new DatabaseSync(options.filename, {
-        readOnly: options.readonly ?? false,
-        allowExtension: options.allowExtension ?? false,
-      }),
+      applyHardeningPragmas(
+        new DatabaseSync(options.filename, {
+          readOnly: options.readonly ?? false,
+          allowExtension: options.allowExtension ?? false,
+        }),
+      ),
   );
 
 const makeMemory = (
@@ -244,7 +265,7 @@ const makeMemory = (
       const database = new DatabaseSync(":memory:", {
         allowExtension: config.allowExtension ?? false,
       });
-      return database;
+      return applyHardeningPragmas(database);
     },
   );
 
