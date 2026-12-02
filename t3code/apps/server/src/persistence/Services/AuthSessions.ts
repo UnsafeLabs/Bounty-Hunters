@@ -68,6 +68,12 @@ export const SetAuthSessionLastConnectedAtInput = Schema.Struct({
 });
 export type SetAuthSessionLastConnectedAtInput = typeof SetAuthSessionLastConnectedAtInput.Type;
 
+export const TouchAuthSessionLastActiveInput = Schema.Struct({
+	sessionId: AuthSessionId,
+	lastActiveAt: Schema.DateTimeUtcFromString,
+});
+export type TouchAuthSessionLastActiveInput = typeof TouchAuthSessionLastActiveInput.Type;
+
 export interface AuthSessionRepositoryShape {
   readonly create: (
     input: CreateAuthSessionInput,
