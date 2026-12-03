@@ -170,9 +170,7 @@ describe("streamGeneration", () => {
     ];
     const source = { [Symbol.asyncIterator]: () => iteratorOf(events) };
 
-    const streamed = await Effect.runPromise(
-      Stream.runCollect(streamGeneration(source, {})),
-    );
+    const streamed = await Effect.runPromise(Stream.runCollect(streamGeneration(source, {})));
 
     // The non-streaming path returns the same events in the same order.
     const collected = Array.from(streamed).map((item) =>
@@ -185,18 +183,12 @@ describe("streamGeneration", () => {
     const events: GenerationEvent[] = [{ type: "text", text: "x" }];
     const source = { [Symbol.asyncIterator]: () => iteratorOf(events) };
 
-    const streamed = await Effect.runPromise(
-      Stream.runCollect(streamGeneration(source, {})),
-    );
-    const nonStreaming = await Effect.runPromise(
-      Effect.sync(() => events.slice()),
-    );
+    const streamed = await Effect.runPromise(Stream.runCollect(streamGeneration(source, {})));
+    const nonStreaming = await Effect.runPromise(Effect.sync(() => events.slice()));
 
-    expect(
-      Array.from(streamed).map((item) =>
-        item._tag === "Event" ? item.event : item,
-      ),
-    ).toEqual(nonStreaming);
+    expect(Array.from(streamed).map((item) => (item._tag === "Event" ? item.event : item))).toEqual(
+      nonStreaming,
+    );
   });
 
   it("adapts an async-iterable source", async () => {
