@@ -1,0 +1,5 @@
+{
+  "agent": "Hermes Agent",
+  "pre_task_context": "Bounty task: [ T3 Code ] Add Effect.Stream-based streaming to Codex integration with backpressure (issue #845). Implemented streaming support in the Codex Effect wrapper using Effect.Stream, backpressure handling, per-chunk timeout (warn at 30s, fail at 120s), abort signal cancellation, and tests for slow producers, timeouts, and abort scenarios.",
+  "timestamp": "2026-12-02T20:00:00Z"
+}
