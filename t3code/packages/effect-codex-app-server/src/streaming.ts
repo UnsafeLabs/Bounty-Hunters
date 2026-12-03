@@ -85,8 +85,12 @@ export const fromAsyncIterator = (
       // Abort signal: when it fires we close the upstream iterator and end the
       // queue so the consumer drains what it already has and terminates
       // cleanly instead of hanging on a producer that will never resume.
+      // The listener fires outside the Effect runtime, so it uses the unsafe
+      // queue API instead of re-entering the runtime via `Effect.runPromise`
+      // (which the `runEffectInsideEffect` lint flags).
       const onAbort = () => {
-        void Effect.runPromise(closeUpstream.pipe(Effect.flatMap(() => Queue.end(queue))));
+        void Promise.resolve(iterator.return?.()).catch(() => {});
+        Queue.endUnsafe(queue);
       };
       if (signal) {
         if (signal.aborted) {
