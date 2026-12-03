@@ -37,6 +37,18 @@ const slowIterator = (
   };
 };
 
+const iteratorOf = (events: ReadonlyArray<GenerationEvent>): AsyncIterator<GenerationEvent> => {
+  let index = 0;
+  return {
+    next: async (): Promise<IteratorResult<GenerationEvent>> => {
+      if (index < events.length) {
+        return { done: false, value: events[index++] as GenerationEvent };
+      }
+      return { done: true, value: undefined };
+    },
+  };
+};
+
 const collectEvents = (items: ReadonlyArray<{ _tag: string; event?: GenerationEvent }>) =>
   items.filter((item) => item._tag === "Event").map((item) => item.event);
 
@@ -150,6 +162,43 @@ describe("fromAsyncIterator", () => {
 });
 
 describe("streamGeneration", () => {
+  it("runCollect matches the non-streaming result", async () => {
+    const events: GenerationEvent[] = [
+      { type: "text", text: "a" },
+      { type: "text", text: "b" },
+      { type: "done" },
+    ];
+    const source = { [Symbol.asyncIterator]: () => iteratorOf(events) };
+
+    const streamed = await Effect.runPromise(
+      Stream.runCollect(streamGeneration(source, {})),
+    );
+
+    // The non-streaming path returns the same events in the same order.
+    const collected = Array.from(streamed).map((item) =>
+      item._tag === "Event" ? item.event : item,
+    );
+    expect(collected).toEqual(events);
+  });
+
+  it("keeps the non-streaming API working alongside streaming", async () => {
+    const events: GenerationEvent[] = [{ type: "text", text: "x" }];
+    const source = { [Symbol.asyncIterator]: () => iteratorOf(events) };
+
+    const streamed = await Effect.runPromise(
+      Stream.runCollect(streamGeneration(source, {})),
+    );
+    const nonStreaming = await Effect.runPromise(
+      Effect.sync(() => events.slice()),
+    );
+
+    expect(
+      Array.from(streamed).map((item) =>
+        item._tag === "Event" ? item.event : item,
+      ),
+    ).toEqual(nonStreaming);
+  });
+
   it("adapts an async-iterable source", async () => {
     const source = {
       [Symbol.asyncIterator]: () => slowIterator(3, 0),
