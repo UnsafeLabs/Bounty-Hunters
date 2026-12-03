@@ -1,8 +1,6 @@
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
-import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
@@ -62,6 +60,7 @@ const toDuration = (
 export const fromAsyncIterator = (
   iterator: AsyncIterator<GenerationEvent>,
   options: StreamTimeoutOptions = {},
+  signal?: AbortSignal,
 ): Stream.Stream<StreamItem, TimeoutError> => {
   const warnAfter = toDuration(options.warnAfter, defaultStreamTimeoutOptions.warnAfter);
   const failAfter = toDuration(options.failAfter, defaultStreamTimeoutOptions.failAfter);
@@ -82,6 +81,20 @@ export const fromAsyncIterator = (
         Effect.asVoid,
         Effect.orDie,
       );
+
+      // Abort signal: when it fires we close the upstream iterator and end the
+      // queue so the consumer drains what it already has and terminates
+      // cleanly instead of hanging on a producer that will never resume.
+      const onAbort = () => {
+        void Effect.runPromise(closeUpstream.pipe(Effect.flatMap(() => Queue.end(queue))));
+      };
+      if (signal) {
+        if (signal.aborted) {
+          onAbort();
+        } else {
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
+      }
 
       yield* Effect.forkScoped(
         Effect.gen(function* () {
@@ -135,7 +148,10 @@ export const fromAsyncIterator = (
 
             yield* Effect.sleep(Duration.millis(warnAt - idle));
           }
-        }).pipe(Effect.onInterrupt(() => closeUpstream)),
+        }).pipe(
+          Effect.onInterrupt(() => closeUpstream),
+          Effect.ensuring(Effect.sync(() => signal?.removeEventListener("abort", onAbort))),
+        ),
       );
 
       return Stream.fromQueue(queue);
@@ -146,5 +162,6 @@ export const fromAsyncIterator = (
 export const streamGeneration = (
   source: { [Symbol.asyncIterator](): AsyncIterator<GenerationEvent> },
   options: StreamTimeoutOptions = {},
+  signal?: AbortSignal,
 ): Stream.Stream<StreamItem, TimeoutError> =>
-  fromAsyncIterator(source[Symbol.asyncIterator](), options);
+  fromAsyncIterator(source[Symbol.asyncIterator](), options, signal);

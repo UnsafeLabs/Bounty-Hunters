@@ -127,6 +127,26 @@ describe("fromAsyncIterator", () => {
 
     expect(returned).toBe(true);
   });
+
+  it("terminates cleanly when the abort signal fires", async () => {
+    const controller = new AbortController();
+    let returned = false;
+    const iterator = slowIterator(100, 20, () => {
+      returned = true;
+    });
+
+    const fiber = Effect.runFork(
+      Stream.runCollect(fromAsyncIterator(iterator, {}, controller.signal)),
+    );
+
+    await Effect.runPromise(Effect.sleep(Duration.millis(70)));
+    controller.abort();
+
+    const items = await Effect.runPromise(Fiber.join(fiber));
+
+    expect(returned).toBe(true);
+    expect(Array.from(items).length).toBeGreaterThan(0);
+  });
 });
 
 describe("streamGeneration", () => {
