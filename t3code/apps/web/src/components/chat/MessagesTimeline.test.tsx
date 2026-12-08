@@ -13,9 +13,11 @@ vi.mock("@legendapp/list/react", async () => {
     renderItem: (args: { item: { id: string } }) => ReactNode;
     ListHeaderComponent?: ReactNode;
     ListFooterComponent?: ReactNode;
+    role?: string;
+    "aria-label"?: string;
     ref?: Ref<LegendListRef>;
   }) => (
-    <div data-testid={legendListTestId}>
+    <div data-testid={legendListTestId} role={props.role} aria-label={props["aria-label"]}>
       {props.ListHeaderComponent}
       {props.data.map((item) => (
         <div key={props.keyExtractor(item)}>{props.renderItem({ item })}</div>
@@ -237,5 +239,21 @@ describe("MessagesTimeline", () => {
 
     expect(markup).toContain("t3code/apps/web/src/session-logic.ts");
     expect(markup).not.toContain("C:/Users/mike/dev-stuff/t3code/apps/web/src/session-logic.ts");
+  });
+
+  it("exposes the timeline as a list with labelled, focusable message rows", async () => {
+    const { MessagesTimeline } = await import("./MessagesTimeline");
+    const markup = renderToStaticMarkup(
+      <MessagesTimeline
+        {...buildProps()}
+        timelineEntries={[buildUserTimelineEntry("Short prompt.")]}
+      />,
+    );
+
+    expect(markup).toContain('role="list"');
+    expect(markup).toContain('aria-label="Conversation messages"');
+    expect(markup).toContain('role="listitem"');
+    expect(markup).toContain("Message 1 of 1: your message");
+    expect(markup).toContain('data-timeline-row-index="0"');
   });
 });

@@ -729,6 +729,8 @@ export default function ChatView(props: ChatViewProps) {
   );
   const legendListRef = useRef<LegendListRef | null>(null);
   const isAtEndRef = useRef(true);
+  const messagesRegionRef = useRef<HTMLDivElement | null>(null);
+  const composerRegionRef = useRef<HTMLDivElement | null>(null);
   const attachmentPreviewHandoffByMessageIdRef = useRef<Record<string, string[]>>({});
   const attachmentPreviewPromotionInFlightByMessageIdRef = useRef<Record<string, true>>({});
   const sendInFlightRef = useRef(false);
@@ -1781,6 +1783,23 @@ export default function ChatView(props: ChatViewProps) {
 
   const focusComposer = useCallback(() => {
     composerRef.current?.focusAtEnd();
+  }, []);
+  const focusComposerRegion = useCallback(() => {
+    const composerRegion = composerRegionRef.current;
+    if (!composerRegion) return;
+    const focusable = composerRegion.querySelector<HTMLElement>(
+      "[data-composer-focus-target], textarea, [contenteditable], button",
+    );
+    if (focusable) {
+      focusable.focus();
+      return;
+    }
+    composerRegion.focus();
+  }, []);
+  const focusMessagesRegion = useCallback(() => {
+    const region = messagesRegionRef.current;
+    if (!region) return;
+    region.focus();
   }, []);
   const scheduleComposerFocus = useCallback(() => {
     window.requestAnimationFrame(() => {
@@ -3498,6 +3517,18 @@ export default function ChatView(props: ChatViewProps) {
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
+      {/* Skip links — visually hidden until focused, per WCAG 2.4.1 */}
+      <div className="chat-skip-links">
+        <a href="#chat-sidebar" className="chat-skip-link">
+          Skip to sidebar
+        </a>
+        <a href="#chat-messages" className="chat-skip-link">
+          Skip to messages
+        </a>
+        <a href="#chat-composer" className="chat-skip-link">
+          Skip to composer
+        </a>
+      </div>
       {/* Top bar */}
       <header
         className={cn(
@@ -3551,7 +3582,15 @@ export default function ChatView(props: ChatViewProps) {
         {/* Chat column */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {/* Messages Wrapper */}
-          <div className="relative flex min-h-0 flex-1 flex-col">
+          <div
+            ref={messagesRegionRef}
+            id="chat-messages"
+            role="log"
+            aria-live="polite"
+            aria-label="Conversation messages"
+            tabIndex={-1}
+            className="relative flex min-h-0 flex-1 flex-col focus:outline-none"
+          >
             {/* Messages — LegendList handles virtualization and scrolling internally */}
             <MessagesTimeline
               key={activeThread.id}
@@ -3577,6 +3616,7 @@ export default function ChatView(props: ChatViewProps) {
               workspaceRoot={activeWorkspaceRoot}
               skills={activeProviderStatus?.skills ?? EMPTY_PROVIDER_SKILLS}
               onIsAtEndChange={onIsAtEndChange}
+              onReturnFocusToComposer={focusComposerRegion}
             />
 
             {/* scroll to bottom pill — shown when user has scrolled away from the bottom */}
@@ -3596,6 +3636,11 @@ export default function ChatView(props: ChatViewProps) {
 
           {/* Input bar */}
           <div
+            ref={composerRegionRef}
+            id="chat-composer"
+            role="region"
+            aria-label="Message composer"
+            tabIndex={-1}
             className={cn(
               "pl-[calc(env(safe-area-inset-left)+0.75rem)] pr-[calc(env(safe-area-inset-right)+0.75rem)] pt-1.5 sm:pl-[calc(env(safe-area-inset-left)+1.25rem)] sm:pr-[calc(env(safe-area-inset-right)+1.25rem)] sm:pt-2",
               isGitRepo

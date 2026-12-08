@@ -1615,6 +1615,10 @@ function ComposerPromptEditorInner({
                 className,
               )}
               data-testid="composer-editor"
+              data-composer-focus-target="true"
+              role="textbox"
+              aria-multiline="true"
+              aria-label="Message composer input"
               aria-placeholder={placeholder}
               placeholder={<span />}
               onPaste={onPaste}

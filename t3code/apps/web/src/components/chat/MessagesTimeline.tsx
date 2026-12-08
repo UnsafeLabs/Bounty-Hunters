@@ -13,6 +13,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type KeyboardEvent,
   type ReactNode,
 } from "react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
@@ -40,6 +41,7 @@ import { ProposedPlanCard } from "./ProposedPlanCard";
 import { ChangedFilesTree } from "./ChangedFilesTree";
 import { DiffStatLabel, hasNonZeroStat } from "./DiffStatLabel";
 import { MessageCopyButton } from "./MessageCopyButton";
+import { describeTimelineRow, resolveTimelineRowKey } from "../ChatView.a11y";
 import {
   computeStableMessagesTimelineRows,
   MAX_VISIBLE_WORK_LOG_ENTRIES,
@@ -93,8 +95,16 @@ interface TimelineRowActivityState {
   isRevertingCheckpoint: boolean;
 }
 
+interface TimelineRowNavigationState {
+  /** Invoked with the keyboard event a timeline row received. */
+  onRowKeyDown: (event: KeyboardEvent<HTMLDivElement>) => void;
+  /** tabIndex for the row at the given index under the roving-tabindex rule. */
+  getRowTabIndex: (rowId: string) => number;
+}
+
 const TimelineRowCtx = createContext<TimelineRowSharedState>(null!);
 const TimelineRowActivityCtx = createContext<TimelineRowActivityState>(null!);
+const TimelineRowNavigationCtx = createContext<TimelineRowNavigationState>(null!);
 const TIMELINE_LIST_HEADER = <div className="h-3 sm:h-4" />;
 const TIMELINE_LIST_FOOTER = <div className="h-3 sm:h-4" />;
 const EMPTY_TIMELINE_SKILLS: ReadonlyArray<Pick<ServerProviderSkill, "name" | "displayName">> = [];
@@ -126,6 +136,8 @@ interface MessagesTimelineProps {
   workspaceRoot: string | undefined;
   skills?: ReadonlyArray<Pick<ServerProviderSkill, "name" | "displayName">>;
   onIsAtEndChange: (isAtEnd: boolean) => void;
+  /** Invoked when a timeline row's Escape key returns focus to the composer. */
+  onReturnFocusToComposer?: () => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -155,6 +167,7 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   workspaceRoot,
   skills = EMPTY_TIMELINE_SKILLS,
   onIsAtEndChange,
+  onReturnFocusToComposer,
 }: MessagesTimelineProps) {
   const rawRows = useMemo(
     () =>
@@ -242,16 +255,91 @@ export const MessagesTimeline = memo(function MessagesTimeline({
     [isRevertingCheckpoint, isWorking],
   );
 
+  // Row-id → index lookup kept in a ref so renderItem stays stable across
+  // renders (LegendList memoizes on renderItem identity).
+  const rowIdIndexRef = useRef(new Map<string, number>());
+  rowIdIndexRef.current = new Map(rows.map((row, index) => [row.id, index]));
+
+  // Active roving-tabindex row, tracked by row id so virtualization/recycling
+  // never desyncs it. Null means "first row is tabbable" (roving-tabindex rule).
+  const activeRowIdRef = useRef<string | null>(null);
+  const [activeRowId, setActiveRowId] = useState<string | null>(null);
+  activeRowIdRef.current = activeRowId;
+
+  const focusTimelineRow = useCallback((rowId: string) => {
+    window.requestAnimationFrame(() => {
+      const rowElement = document.querySelector<HTMLElement>(`[data-timeline-row-id="${rowId}"]`);
+      rowElement?.focus();
+    });
+  }, []);
+
+  const handleRowKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      const rowElement = event.currentTarget.closest<HTMLElement>("[data-timeline-row-index]");
+      if (!rowElement) return;
+      const rowIndex = Number(rowElement.dataset.timelineRowIndex);
+      const result = resolveTimelineRowKey({
+        rowCount: rows.length,
+        currentIndex: Number.isFinite(rowIndex) ? rowIndex : null,
+        eventKey: event.key,
+      });
+      if (result.preventDefault) {
+        event.preventDefault();
+      }
+      if (result.returnToComposer) {
+        setActiveRowId(null);
+        rowElement.blur();
+        onReturnFocusToComposer?.();
+        return;
+      }
+      if (result.nextFocusIndex !== null) {
+        const nextRow = rows[result.nextFocusIndex];
+        if (nextRow) {
+          setActiveRowId(nextRow.id);
+          focusTimelineRow(nextRow.id);
+        }
+        return;
+      }
+      if (result.toggleExpandRowIndex !== null) {
+        const toggleTarget = rowElement.querySelector<HTMLElement>(
+          "[data-user-message-body], button[aria-expanded]",
+        );
+        const expandButton = rowElement.querySelector<HTMLElement>("button[aria-expanded]");
+        if (expandButton) {
+          expandButton.click();
+        } else if (toggleTarget) {
+          rowElement.focus();
+        }
+      }
+    },
+    [rows, focusTimelineRow, onReturnFocusToComposer],
+  );
+
+  const navigationState = useMemo<TimelineRowNavigationState>(
+    () => ({
+      onRowKeyDown: handleRowKeyDown,
+      getRowTabIndex: (rowId: string) => (activeRowId === null || activeRowId === rowId ? 0 : -1),
+    }),
+    [handleRowKeyDown, activeRowId],
+  );
+
   // Stable renderItem — no closure deps. Row components read shared state
   // from TimelineRowCtx, which propagates through LegendList's memo.
-  const renderItem = useCallback(
-    ({ item }: { item: MessagesTimelineRow }) => (
-      <div className="mx-auto w-full min-w-0 max-w-3xl overflow-x-clip" data-timeline-root="true">
-        <TimelineRowContent row={item} />
+  // Row navigation state reaches rows through TimelineRowNavigationCtx, so
+  // renderItem itself closes over nothing and stays referentially stable.
+  const renderItem = useCallback(({ item }: { item: MessagesTimelineRow }) => {
+    const index = rowIdIndexRef.current.get(item.id) ?? 0;
+    const rowCount = rowIdIndexRef.current.size;
+    return (
+      <div
+        className="mx-auto w-full min-w-0 max-w-3xl overflow-x-clip"
+        data-timeline-root="true"
+        data-timeline-row-index={index}
+      >
+        <TimelineRowContent row={item} rowIndex={index} rowCount={rowCount} />
       </div>
-    ),
-    [],
-  );
+    );
+  }, []);
 
   if (rows.length === 0 && !isWorking) {
     return (
@@ -266,21 +354,26 @@ export const MessagesTimeline = memo(function MessagesTimeline({
   return (
     <TimelineRowCtx value={sharedState}>
       <TimelineRowActivityCtx value={activityState}>
-        <LegendList<MessagesTimelineRow>
-          ref={listRef}
-          data={rows}
-          keyExtractor={keyExtractor}
-          renderItem={renderItem}
-          estimatedItemSize={90}
-          initialScrollAtEnd
-          maintainScrollAtEnd
-          maintainScrollAtEndThreshold={0.1}
-          maintainVisibleContentPosition
-          onScroll={handleScroll}
-          className="h-full overflow-x-hidden overscroll-y-contain px-3 sm:px-5"
-          ListHeaderComponent={TIMELINE_LIST_HEADER}
-          ListFooterComponent={TIMELINE_LIST_FOOTER}
-        />
+        <TimelineRowNavigationCtx value={navigationState}>
+          <LegendList<MessagesTimelineRow>
+            ref={listRef}
+            data={rows}
+            keyExtractor={keyExtractor}
+            renderItem={renderItem}
+            estimatedItemSize={90}
+            initialScrollAtEnd
+            maintainScrollAtEnd
+            maintainScrollAtEndThreshold={0.1}
+            maintainVisibleContentPosition
+            onScroll={handleScroll}
+            role="list"
+            aria-label="Conversation messages"
+            tabIndex={-1}
+            className="h-full overflow-x-hidden overscroll-y-contain px-3 sm:px-5"
+            ListHeaderComponent={TIMELINE_LIST_HEADER}
+            ListFooterComponent={TIMELINE_LIST_FOOTER}
+          />
+        </TimelineRowNavigationCtx>
       </TimelineRowActivityCtx>
     </TimelineRowCtx>
   );
@@ -299,7 +392,16 @@ type TimelineMessage = Extract<TimelineEntry, { kind: "message" }>["message"];
 type TimelineWorkEntry = Extract<MessagesTimelineRow, { kind: "work" }>["groupedEntries"][number];
 type TimelineRow = MessagesTimelineRow;
 
-const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
+const TimelineRowContent = memo(function TimelineRowContent({
+  row,
+  rowIndex,
+  rowCount,
+}: {
+  row: TimelineRow;
+  rowIndex: number;
+  rowCount: number;
+}) {
+  const navigation = use(TimelineRowNavigationCtx);
   return (
     <div
       className={cn(
@@ -310,6 +412,15 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       data-timeline-row-kind={row.kind}
       data-message-id={row.kind === "message" ? row.message.id : undefined}
       data-message-role={row.kind === "message" ? row.message.role : undefined}
+      role="listitem"
+      aria-label={describeTimelineRow({
+        kind: row.kind,
+        role: row.kind === "message" ? row.message.role : undefined,
+        index: rowIndex,
+        rowCount,
+      })}
+      tabIndex={navigation.getRowTabIndex(row.id)}
+      onKeyDown={navigation.onRowKeyDown}
     >
       {row.kind === "work" ? <WorkGroupSection groupedEntries={row.groupedEntries} /> : null}
       {row.kind === "message" && row.message.role === "user" ? <UserTimelineRow row={row} /> : null}
