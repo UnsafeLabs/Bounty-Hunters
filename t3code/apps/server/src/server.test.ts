@@ -53,6 +53,9 @@ import { vi } from "vitest";
 
 const TEST_EPOCH = DateTime.makeUnsafe("1970-01-01T00:00:00.000Z");
 
+// @effect-diagnostics nodeBuiltinImport:off
+import { gzipSync } from "node:zlib";
+
 import type { ServerConfigShape } from "./config.ts";
 import { deriveServerPaths, ServerConfig } from "./config.ts";
 import { makeRoutesLayer } from "./server.ts";
@@ -955,6 +958,142 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       const response = yield* HttpClient.get("/");
       assert.equal(response.status, 200);
       assert.include(yield* response.text, "router-static-ok");
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("compresses JSON responses over 1KB with brotli when the client accepts it", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const staticDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-router-compress-",
+      });
+      const payload = { filler: "compression-payload".repeat(120) };
+      // @effect-diagnostics-next-line preferSchemaOverJson:off
+      const serialized = JSON.stringify(payload);
+      yield* fileSystem.writeFileString(path.join(staticDir, "index.html"), serialized);
+
+      yield* buildAppUnderTest({ config: { staticDir } });
+
+      const url = yield* getHttpServerUrl("/");
+      const response = yield* Effect.promise(() =>
+        fetch(url, { headers: { "accept-encoding": "gzip, deflate, br" } }),
+      );
+
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("content-encoding"), "br");
+      const compressedLength = Number(response.headers.get("content-length"));
+      assert.isTrue(compressedLength < serialized.length);
+      const body = (yield* Effect.promise(() => response.json())) as typeof payload;
+      assert.deepEqual(body, payload);
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("compresses JSON responses with gzip when only gzip is accepted", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const staticDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-router-gzip-" });
+      // @effect-diagnostics-next-line preferSchemaOverJson:off
+      yield* fileSystem.writeFileString(
+        path.join(staticDir, "index.html"),
+        JSON.stringify({ filler: "gzip-payload".repeat(200) }),
+      );
+
+      yield* buildAppUnderTest({ config: { staticDir } });
+
+      const url = yield* getHttpServerUrl("/");
+      const response = yield* Effect.promise(() =>
+        fetch(url, { headers: { "accept-encoding": "gzip" } }),
+      );
+
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("content-encoding"), "gzip");
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("skips compression for responses at or below 1KB", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const staticDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-router-small-" });
+      yield* fileSystem.writeFileString(path.join(staticDir, "index.html"), "small-payload");
+
+      yield* buildAppUnderTest({ config: { staticDir } });
+
+      const url = yield* getHttpServerUrl("/");
+      const response = yield* Effect.promise(() =>
+        fetch(url, { headers: { "accept-encoding": "br, gzip" } }),
+      );
+
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("content-encoding"), null);
+      assert.equal(yield* Effect.promise(() => response.text()), "small-payload");
+    }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("decompresses gzip request bodies before handler processing", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const staticDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-router-otlp-" });
+      const records: Array<{ readonly type: string; readonly name?: string }> = [];
+      yield* buildAppUnderTest({
+        config: { staticDir },
+        layers: {
+          browserTraceCollector: {
+            record: (items) =>
+              Effect.sync(() => {
+                records.push(...items);
+              }),
+          },
+        },
+      });
+
+      const otlpPayload = {
+        resourceSpans: [
+          {
+            resource: { attributes: [{ key: "service.name", value: { stringValue: "t3-web" } }] },
+            scopeSpans: [
+              {
+                scope: { name: "effect", version: "4.0.0" },
+                spans: [
+                  {
+                    traceId: "11111111111111111111111111111111",
+                    spanId: "2222222222222222",
+                    name: "compressed-request",
+                    kind: 1,
+                    startTimeUnixNano: "1000000",
+                    endTimeUnixNano: "2000000",
+                    attributes: [],
+                    events: [],
+                    links: [],
+                    status: { code: "STATUS_CODE_OK" },
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      // @effect-diagnostics-next-line preferSchemaOverJson:off
+      const compressed = gzipSync(Buffer.from(JSON.stringify(otlpPayload)));
+
+      const url = yield* getHttpServerUrl("/api/observability/v1/traces");
+      const cookie = yield* getAuthenticatedSessionCookieHeader();
+      const response = yield* Effect.promise(() =>
+        fetch(url, {
+          method: "POST",
+          headers: {
+            cookie,
+            "content-type": "application/json",
+            "content-encoding": "gzip",
+          },
+          body: compressed,
+        }),
+      );
+      assert.equal(response.status, 204);
+      assert.equal(records.length, 1);
+      assert.equal(records[0]?.type, "otlp-span");
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
   );
 
