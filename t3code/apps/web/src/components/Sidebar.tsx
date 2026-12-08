@@ -1,6 +1,7 @@
 import {
   ArchiveIcon,
   ArrowUpDownIcon,
+  BellIcon,
   ChevronRightIcon,
   CloudIcon,
   FolderPlusIcon,
@@ -197,6 +198,8 @@ import {
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
 import { SidebarProviderUpdatePill } from "./sidebar/SidebarProviderUpdatePill";
+import { NotificationHistoryPanel } from "./NotificationHistoryPanel";
+import { useNotificationStore } from "~/stores/notificationStore";
 const SIDEBAR_SORT_LABELS: Record<SidebarProjectSortOrder, string> = {
   updated_at: "Last user message",
   created_at: "Created at",
@@ -2489,6 +2492,8 @@ const SidebarChromeHeader = memo(function SidebarChromeHeader({
 const SidebarChromeFooter = memo(function SidebarChromeFooter() {
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebar();
+  const historyPanelOpen = useNotificationStore((state) => state.historyPanelOpen);
+  const setHistoryPanelOpen = useNotificationStore((state) => state.setHistoryPanelOpen);
   const handleSettingsClick = useCallback(() => {
     if (isMobile) {
       setOpenMobile(false);
@@ -2500,6 +2505,23 @@ const SidebarChromeFooter = memo(function SidebarChromeFooter() {
     <SidebarFooter className="p-2">
       <SidebarProviderUpdatePill />
       <SidebarUpdatePill />
+      <div className="relative">
+        <NotificationHistoryPanel />
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton
+              size="sm"
+              className="gap-2 px-2 py-1.5 text-muted-foreground/70 hover:bg-accent hover:text-foreground"
+              onClick={() => setHistoryPanelOpen(!historyPanelOpen)}
+              aria-expanded={historyPanelOpen}
+              aria-label="Notification history"
+            >
+              <BellIcon className="size-3.5" />
+              <span className="text-xs">Notifications</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </div>
       <SidebarMenu>
         <SidebarMenuItem>
           <SidebarMenuButton

@@ -62,6 +62,7 @@ import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { Textarea } from "~/components/ui/textarea";
 import { stackedThreadToast, toastManager, type ThreadToastData } from "~/components/ui/toast";
+import { notificationStore } from "~/stores/notificationStore";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { openInPreferredEditor } from "~/editorPreferences";
 import {
@@ -1446,6 +1447,13 @@ export default function GitActionsControl({
             data: successToastData,
           });
         }
+        notificationStore.getState().addNotification({
+          type: "success",
+          title: result.toast.title,
+          ...(typeof result.toast.description === "string"
+            ? { description: result.toast.description }
+            : {}),
+        });
       } catch (err) {
         activeGitActionProgressRef.current = null;
         toastManager.update(
@@ -1457,6 +1465,11 @@ export default function GitActionsControl({
             ...(scopedToastData !== undefined ? { data: scopedToastData } : {}),
           }),
         );
+        notificationStore.getState().addNotification({
+          type: "error",
+          title: "Action failed",
+          description: err instanceof Error ? err.message : "An error occurred.",
+        });
       }
     },
   );

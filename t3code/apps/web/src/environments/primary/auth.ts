@@ -16,6 +16,8 @@ import {
 } from "../../pairingUrl";
 
 import { resolvePrimaryEnvironmentHttpUrl } from "./target";
+import * as DateTime from "effect/DateTime";
+import { notificationStore } from "~/stores/notificationStore";
 import * as Data from "effect/Data";
 import * as Predicate from "effect/Predicate";
 
@@ -231,6 +233,7 @@ async function bootstrapServerAuth(): Promise<ServerAuthGateState> {
   const bootstrapCredential = getDesktopBootstrapCredential();
   const currentSession = await fetchSessionState();
   if (currentSession.authenticated) {
+    notifySessionExpiring(currentSession);
     return { status: "authenticated" };
   }
 
@@ -252,6 +255,24 @@ async function bootstrapServerAuth(): Promise<ServerAuthGateState> {
       errorMessage: error instanceof Error ? error.message : "Authentication failed.",
     };
   }
+}
+
+const SESSION_EXPIRY_WARNING_MS = 24 * 60 * 60 * 1_000;
+
+function notifySessionExpiring(session: AuthSessionState) {
+  if (session.expiresAt === undefined) {
+    return;
+  }
+  const expiresAtMs = DateTime.toEpochMillis(session.expiresAt);
+  const remainingMs = expiresAtMs - Date.now();
+  if (remainingMs <= 0 || remainingMs > SESSION_EXPIRY_WARNING_MS) {
+    return;
+  }
+  notificationStore.getState().addNotification({
+    type: "info",
+    title: "Session expires soon",
+    description: "This session will expire within 24 hours.",
+  });
 }
 
 export async function submitServerAuthCredential(credential: string): Promise<void> {

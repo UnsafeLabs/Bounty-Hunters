@@ -11,6 +11,7 @@ import {
   WS_RECONNECT_MAX_ATTEMPTS,
 } from "../rpc/wsConnectionState";
 import { stackedThreadToast, toastManager } from "./ui/toast";
+import { notificationStore } from "~/stores/notificationStore";
 import { getPrimaryEnvironmentConnection } from "../environments/runtime";
 
 const FORCED_WS_RECONNECT_DEBOUNCE_MS = 5_000;
@@ -356,6 +357,11 @@ export function WebSocketConnectionCoordinator() {
       } else {
         toastIdRef.current = toastManager.add(successToast);
       }
+      notificationStore.getState().addNotification({
+        type: "success",
+        title: successToast.title,
+        description: successToast.description,
+      });
 
       toastResetTimerRef.current = window.setTimeout(() => {
         toastIdRef.current = null;
