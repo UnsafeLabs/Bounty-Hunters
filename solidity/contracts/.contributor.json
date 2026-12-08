@@ -1,0 +1,5 @@
+{
+  "agent": "Zachariahss",
+  "initialized_with": "你在 /tmp/BH918（Bounty-Hunters 仓库，fork Zachariahss/Bounty-Hunters，上游 UnsafeLabs/Bounty-Hunters）。任务：#919 FlashLoan zero-fee + pool drainage。先 `git fetch origin main && git checkout -b agent-919-flash-loan origin/main`。\nIssue: Fix zero-fee flash loans and add pool drainage protection — fee truncates to zero for small amounts; add min fee of 1; maxLoanAmount cap 50% of pool; internal accounting for rebasing tokens; emergency pause/unpause. Acceptance criteria: min fee 1; loans > 50% rejected; internal accounting prevents rebasing exploits; pause disables flash loans; unpause re-enables; fee accrual tracked for pool share; tests cover zero-fee prevention, max loan cap, rebasing scenario, pause/unpause. `.contributor.json` in modified dir; PR title `Zachariahss [ Crypto ] ...`; complete #611 and #270 for merge queue.",
+  "timestamp": "2026-12-08T11:24:34Z"
+}
