@@ -257,6 +257,77 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
     );
   });
 
+  describe("logCommits", () => {
+    it.effect("reports non-repository directories without failing", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        const result = yield* driver.logCommits({ cwd });
+        assert.equal(result.isRepo, false);
+        assert.deepStrictEqual(result.commits, []);
+        assert.equal(result.totalCount, 0);
+      }),
+    );
+
+    it.effect("returns commit summaries with author and date, newest first", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        yield* writeTextFile(cwd, "second.txt", "second\n");
+        yield* git(cwd, ["add", "."]);
+        yield* git(cwd, ["commit", "-m", "Add second file"]);
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        const result = yield* driver.logCommits({ cwd });
+        assert.equal(result.isRepo, true);
+        assert.equal(result.totalCount, 2);
+        assert.equal(result.commits.length, 2);
+        assert.equal(result.commits[0]?.subject, "Add second file");
+        assert.equal(result.commits[1]?.subject, "initial commit");
+        assert.equal(result.commits[0]?.author, "Test");
+        assert.equal(result.nextCursor, null);
+        assert.ok(result.commits[0]?.sha.startsWith(result.commits[0]!.sha.slice(0, 6)));
+      }),
+    );
+
+    it.effect("filters by grep query and paginates with cursors", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        yield* initRepoWithCommit(cwd);
+        for (let index = 0; index < 3; index += 1) {
+          yield* writeTextFile(cwd, `feature-${index}.txt`, `${index}\n`);
+          yield* git(cwd, ["add", "."]);
+          yield* git(cwd, ["commit", "-m", `feature pass ${index}`]);
+        }
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        const firstPage = yield* driver.logCommits({ cwd, query: "feature pass", limit: 2 });
+        assert.equal(firstPage.totalCount, 3);
+        assert.equal(firstPage.commits.length, 2);
+        assert.notEqual(firstPage.nextCursor, null);
+
+        const secondPage = yield* driver.logCommits({
+          cwd,
+          query: "feature pass",
+          limit: 2,
+          cursor: firstPage.nextCursor ?? 0,
+        });
+        assert.equal(secondPage.commits.length, 1);
+        assert.equal(secondPage.nextCursor, null);
+        const subjects = [
+          ...firstPage.commits.map((commit) => commit.subject),
+          ...secondPage.commits.map((commit) => commit.subject),
+        ];
+        assert.deepStrictEqual(subjects.toSorted(), [
+          "feature pass 0",
+          "feature pass 1",
+          "feature pass 2",
+        ]);
+      }),
+    );
+  });
+
   describe("worktree operations", () => {
     it.effect("creates and removes a worktree for a new refName", () =>
       Effect.gen(function* () {

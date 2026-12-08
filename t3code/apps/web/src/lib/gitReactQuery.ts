@@ -18,12 +18,20 @@ const GIT_BRANCHES_STALE_TIME_MS = 15_000;
 const GIT_BRANCHES_REFETCH_INTERVAL_MS = 60_000;
 const GIT_BRANCHES_PAGE_SIZE = 100;
 
+const GIT_LOG_COMMITS_PAGE_SIZE = 30;
+
 export const gitQueryKeys = {
   all: ["git"] as const,
   refs: (environmentId: EnvironmentId | null, cwd: string | null) =>
     ["git", "refs", environmentId ?? null, cwd] as const,
   branchSearch: (environmentId: EnvironmentId | null, cwd: string | null, query: string) =>
     ["git", "refs", environmentId ?? null, cwd, "search", query] as const,
+  logCommits: (
+    environmentId: EnvironmentId | null,
+    cwd: string | null,
+    query: string,
+    author: string,
+  ) => ["git", "log-commits", environmentId ?? null, cwd, "log", query, author] as const,
 };
 
 export const gitMutationKeys = {
@@ -97,6 +105,44 @@ export function gitBranchSearchInfiniteQueryOptions(input: {
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
     refetchInterval: GIT_BRANCHES_REFETCH_INTERVAL_MS,
+  });
+}
+
+export function gitLogCommitsInfiniteQueryOptions(input: {
+  environmentId: EnvironmentId | null;
+  cwd: string | null;
+  query: string;
+  author?: string;
+  enabled?: boolean;
+}) {
+  const normalizedQuery = input.query.trim();
+  const normalizedAuthor = (input.author ?? "").trim();
+
+  return infiniteQueryOptions({
+    queryKey: gitQueryKeys.logCommits(
+      input.environmentId,
+      input.cwd,
+      normalizedQuery,
+      normalizedAuthor,
+    ),
+    initialPageParam: 0,
+    queryFn: async ({ pageParam }) => {
+      if (!input.cwd) throw new Error("Git history is unavailable.");
+      if (!input.environmentId) throw new Error("Git history is unavailable.");
+      const api = ensureEnvironmentApi(input.environmentId);
+      return api.git.logCommits({
+        cwd: input.cwd,
+        ...(normalizedQuery.length > 0 ? { query: normalizedQuery } : {}),
+        ...(normalizedAuthor.length > 0 ? { author: normalizedAuthor } : {}),
+        cursor: pageParam,
+        limit: GIT_LOG_COMMITS_PAGE_SIZE,
+      });
+    },
+    getNextPageParam: (lastPage) => lastPage.nextCursor ?? undefined,
+    enabled: input.cwd !== null && input.environmentId !== null && (input.enabled ?? true),
+    staleTime: GIT_BRANCHES_STALE_TIME_MS,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 }
 

@@ -13,6 +13,8 @@ import {
   type VcsCreateWorktreeResult,
   type VcsListRefsInput,
   type VcsListRefsResult,
+  type GitLogCommitsInput,
+  type GitLogCommitsResult,
   type GitManagerServiceError,
   type GitPreparePullRequestThreadInput,
   type GitPreparePullRequestThreadResult,
@@ -57,6 +59,9 @@ export interface GitWorkflowServiceShape {
     input: GitPreparePullRequestThreadInput,
   ) => Effect.Effect<GitPreparePullRequestThreadResult, GitManagerServiceError>;
   readonly listRefs: (input: VcsListRefsInput) => Effect.Effect<VcsListRefsResult, GitCommandError>;
+  readonly logCommits: (
+    input: GitLogCommitsInput,
+  ) => Effect.Effect<GitLogCommitsResult, GitCommandError>;
   readonly createWorktree: (
     input: VcsCreateWorktreeInput,
   ) => Effect.Effect<VcsCreateWorktreeResult, GitCommandError>;
@@ -124,6 +129,15 @@ function nonRepositoryListRefs(): VcsListRefsResult {
     refs: [],
     isRepo: false,
     hasPrimaryRemote: false,
+    nextCursor: null,
+    totalCount: 0,
+  };
+}
+
+function nonRepositoryLogCommits(): GitLogCommitsResult {
+  return {
+    commits: [],
+    isRepo: false,
     nextCursor: null,
     totalCount: 0,
   };
@@ -288,6 +302,12 @@ export const make = Effect.fn("makeGitWorkflowService")(function* () {
       detectGitRepositoryForCommand("GitWorkflowService.listRefs", input.cwd).pipe(
         Effect.flatMap((isGitRepository) =>
           isGitRepository ? git.listRefs(input) : Effect.succeed(nonRepositoryListRefs()),
+        ),
+      ),
+    logCommits: (input) =>
+      detectGitRepositoryForCommand("GitWorkflowService.logCommits", input.cwd).pipe(
+        Effect.flatMap((isGitRepository) =>
+          isGitRepository ? git.logCommits(input) : Effect.succeed(nonRepositoryLogCommits()),
         ),
       ),
     createWorktree: (input) =>

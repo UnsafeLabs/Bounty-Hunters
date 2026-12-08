@@ -16,7 +16,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
-import { GitCommandError, type VcsRef } from "@t3tools/contracts";
+import { GitCommandError, type GitCommitSummary, type VcsRef } from "@t3tools/contracts";
 import { dedupeRemoteBranchesWithLocalMatches } from "@t3tools/shared/git";
 import { compactTraceAttributes } from "@t3tools/shared/observability";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
@@ -33,6 +33,7 @@ const isGitCommandError = Schema.is(GitCommandError);
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 1_000_000;
 const OUTPUT_TRUNCATED_MARKER = "\n\n[truncated]";
+const DEFAULT_LOG_COMMITS_PAGE_SIZE = 50;
 const PREPARED_COMMIT_PATCH_MAX_OUTPUT_BYTES = 49_000;
 const RANGE_COMMIT_SUMMARY_MAX_OUTPUT_BYTES = 19_000;
 const RANGE_DIFF_SUMMARY_MAX_OUTPUT_BYTES = 19_000;
@@ -1869,6 +1870,71 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     },
   );
 
+  const logCommits: GitVcsDriver.GitVcsDriverShape["logCommits"] = Effect.fn("logCommits")(
+    function* (input) {
+      const cursor = input.cursor ?? 0;
+      const args = ["log", `--skip=${cursor}`];
+      if (input.query !== undefined && input.query.trim().length > 0) {
+        args.push(`--grep=${input.query.trim()}`);
+      }
+      if (input.author !== undefined && input.author.trim().length > 0) {
+        args.push(`--author=${input.author.trim()}`);
+      }
+      args.push(
+        "--max-count=" + (input.limit ?? DEFAULT_LOG_COMMITS_PAGE_SIZE),
+        "--date=iso-strict",
+        "--format=%H%x1f%an%x1f%aI%x1f%s",
+      );
+      const pageResult = yield* executeGit("GitVcsDriver.logCommits.page", input.cwd, args, {
+        timeoutMs: 10_000,
+        allowNonZeroExit: true,
+      });
+      if (pageResult.exitCode !== 0 && pageResult.stderr.includes("not a git repository")) {
+        return { commits: [], isRepo: false, nextCursor: null, totalCount: 0 };
+      }
+
+      const countArgs = ["rev-list", "--count", "HEAD"];
+      if (input.query !== undefined && input.query.trim().length > 0) {
+        countArgs.push(`--grep=${input.query.trim()}`);
+      }
+      if (input.author !== undefined && input.author.trim().length > 0) {
+        countArgs.push(`--author=${input.author.trim()}`);
+      }
+      const countResult = yield* executeGit("GitVcsDriver.logCommits.count", input.cwd, countArgs, {
+        timeoutMs: 10_000,
+        allowNonZeroExit: true,
+      });
+      const total =
+        countResult.exitCode === 0 ? Number.parseInt(countResult.stdout.trim(), 10) : Number.NaN;
+      const resolvedTotal = Number.isNaN(total) ? 0 : total;
+
+      const commits = pageResult.stdout
+        .split("\n")
+        .map((line) => {
+          const [sha, author, authoredAt, subject] = line.split("\x1f");
+          if (!sha || !authoredAt || subject === undefined) {
+            return null;
+          }
+          return {
+            sha: sha.trim(),
+            author: (author ?? "").trim(),
+            authoredAt: authoredAt.trim(),
+            subject: subject.trim(),
+          };
+        })
+        .filter((commit): commit is GitCommitSummary => commit !== null);
+
+      const nextCursor = cursor + commits.length < resolvedTotal ? cursor + commits.length : null;
+
+      return {
+        commits,
+        isRepo: true,
+        nextCursor,
+        totalCount: resolvedTotal,
+      };
+    },
+  );
+
   const createWorktree: GitVcsDriver.GitVcsDriverShape["createWorktree"] = Effect.fn(
     "createWorktree",
   )(function* (input) {
@@ -2126,6 +2192,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     readRangeContext,
     readConfigValue,
     listRefs,
+    logCommits,
     createWorktree,
     fetchPullRequestBranch,
     ensureRemote,

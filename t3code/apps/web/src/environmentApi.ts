@@ -19,6 +19,7 @@ export function createEnvironmentApi(rpcClient: WsRpcClient): EnvironmentApi {
     projects: {
       searchEntries: rpcClient.projects.searchEntries,
       writeFile: rpcClient.projects.writeFile,
+      readFile: rpcClient.projects.readFile,
     },
     filesystem: {
       browse: rpcClient.filesystem.browse,
@@ -42,6 +43,7 @@ export function createEnvironmentApi(rpcClient: WsRpcClient): EnvironmentApi {
     git: {
       resolvePullRequest: rpcClient.git.resolvePullRequest,
       preparePullRequestThread: rpcClient.git.preparePullRequestThread,
+      logCommits: rpcClient.git.logCommits,
     },
     orchestration: {
       dispatchCommand: rpcClient.orchestration.dispatchCommand,

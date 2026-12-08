@@ -1747,6 +1747,20 @@ export function selectProjectsAcrossEnvironments(state: AppState): Project[] {
   );
 }
 
+export function selectProjectByIdAcrossEnvironments(
+  state: AppState,
+  projectId: ProjectId | null | undefined,
+): Project | null {
+  if (!projectId) {
+    return null;
+  }
+  return (
+    getEnvironmentEntries(state).find(([, environmentState]) =>
+      environmentState.projectIds.includes(projectId),
+    )?.[1].projectById[projectId] ?? null
+  );
+}
+
 export function selectThreadsAcrossEnvironments(state: AppState): Thread[] {
   return getEnvironmentEntries(state).flatMap(([, environmentState]) =>
     getThreads(environmentState),

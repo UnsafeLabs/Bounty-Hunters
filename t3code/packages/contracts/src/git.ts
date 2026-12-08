@@ -131,6 +131,17 @@ export const VcsListRefsInput = Schema.Struct({
 });
 export type VcsListRefsInput = typeof VcsListRefsInput.Type;
 
+export const GitLogCommitsInput = Schema.Struct({
+  cwd: TrimmedNonEmptyStringSchema,
+  query: Schema.optional(TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(256))),
+  author: Schema.optional(TrimmedNonEmptyStringSchema.check(Schema.isMaxLength(256))),
+  cursor: Schema.optional(NonNegativeInt),
+  limit: Schema.optional(
+    PositiveInt.check(Schema.isLessThanOrEqualTo(GIT_LIST_BRANCHES_MAX_LIMIT)),
+  ),
+});
+export type GitLogCommitsInput = typeof GitLogCommitsInput.Type;
+
 export const VcsCreateWorktreeInput = Schema.Struct({
   cwd: TrimmedNonEmptyStringSchema,
   refName: TrimmedNonEmptyStringSchema,
@@ -257,6 +268,22 @@ export const VcsListRefsResult = Schema.Struct({
   totalCount: NonNegativeInt,
 });
 export type VcsListRefsResult = typeof VcsListRefsResult.Type;
+
+export const GitCommitSummary = Schema.Struct({
+  sha: TrimmedNonEmptyStringSchema,
+  subject: Schema.String,
+  author: TrimmedNonEmptyStringSchema,
+  authoredAt: TrimmedNonEmptyStringSchema,
+});
+export type GitCommitSummary = typeof GitCommitSummary.Type;
+
+export const GitLogCommitsResult = Schema.Struct({
+  commits: Schema.Array(GitCommitSummary),
+  isRepo: Schema.Boolean,
+  nextCursor: NonNegativeInt.pipe(Schema.NullOr),
+  totalCount: NonNegativeInt,
+});
+export type GitLogCommitsResult = typeof GitLogCommitsResult.Type;
 
 export const VcsCreateWorktreeResult = Schema.Struct({
   worktree: VcsWorktree,
