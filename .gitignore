@@ -1,0 +1,9 @@
+# Local Hardhat / viem build scaffolding (repo root) used to run the
+# Solidity regression tests in solidity/test/. Not part of the fix.
+/node_modules
+/artifacts/
+/cache/
+/contracts/
+/hardhat.config.mjs
+/package.json
+/runtests.mjs
