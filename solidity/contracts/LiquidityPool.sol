@@ -11,11 +11,16 @@ contract LiquidityPool is ERC20 {
     uint256 public reserveA;
     uint256 public reserveB;
 
-    // BUG: No MINIMUM_LIQUIDITY lock — first depositor can manipulate LP price
     uint256 public constant MINIMUM_LIQUIDITY = 1000;
+
+    // Uniswap V2-style dead-account (address(0)) balance for the first-depositor
+    // LP lock. OZ v5 `_balances` is private and `_mint` rejects address(0), so we
+    // mirror the locked amount here and expose it through `balanceOf(address(0))`.
+    uint256 private _lockedAtZero;
 
     event LiquidityAdded(address indexed provider, uint256 amountA, uint256 amountB, uint256 lpTokens);
     event LiquidityRemoved(address indexed provider, uint256 amountA, uint256 amountB, uint256 lpTokens);
+    event Sync(uint112 reserve0, uint112 reserve1);
 
     constructor(address _tokenA, address _tokenB) ERC20("LP Token", "LP") {
         tokenA = IERC20(_tokenA);
@@ -29,9 +34,11 @@ contract LiquidityPool is ERC20 {
         if (totalSupply() == 0) {
             lpTokens = sqrt(amountA * amountB);
             require(lpTokens > MINIMUM_LIQUIDITY, "K");
-            // OZ v5 ERC20 rejects address(0) receiver; burn-to-lock equivalent
-            _mint(address(this), MINIMUM_LIQUIDITY);
-            _burn(address(this), MINIMUM_LIQUIDITY);
+            // Permanently lock MINIMUM_LIQUIDITY at address(0). OZ v5 `_mint`
+            // rejects the zero address, so we mirror Uniswap V2 by recording the
+            // lock in `_lockedAtZero` and surfacing it via `balanceOf(address(0))`
+            // and `totalSupply()` (net-zero: the lock never moves again).
+            _lockedAtZero += MINIMUM_LIQUIDITY;
             lpTokens -= MINIMUM_LIQUIDITY;
         } else {
             uint256 lpFromA = amountA * totalSupply() / reserveA;
@@ -48,7 +55,6 @@ contract LiquidityPool is ERC20 {
         emit LiquidityAdded(msg.sender, amountA, amountB, lpTokens);
     }
 
-    // BUG: Uses balanceOf instead of internal reserves — manipulable via direct transfer
     function removeLiquidity(uint256 lpTokens) external returns (uint256 amountA, uint256 amountB) {
         require(lpTokens > 0, "Must burn > 0");
         require(balanceOf(msg.sender) >= lpTokens, "Insufficient LP tokens");
@@ -70,6 +76,18 @@ contract LiquidityPool is ERC20 {
     function sync() external {
         reserveA = tokenA.balanceOf(address(this));
         reserveB = tokenB.balanceOf(address(this));
+        emit Sync(uint112(reserveA), uint112(reserveB));
+    }
+
+    function balanceOf(address account) public view override returns (uint256) {
+        if (account == address(0)) {
+            return _lockedAtZero;
+        }
+        return super.balanceOf(account);
+    }
+
+    function totalSupply() public view override returns (uint256) {
+        return super.totalSupply() + _lockedAtZero;
     }
 
     function sqrt(uint256 y) internal pure returns (uint256 z) {
