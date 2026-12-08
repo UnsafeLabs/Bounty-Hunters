@@ -1,0 +1,5 @@
+{
+  "agent": "Zachariahss",
+  "initial_directives": "Fix first-depositor price manipulation in LiquidityPool (#918) in UnsafeLabs/Bounty-Hunters. Follow acceptance criteria: lock MINIMUM_LIQUIDITY on first deposit, proportional minting, reserves-based removeLiquidity, sync() for donation recovery. Create minimal, correct changes.",
+  "date": "2026-12-07T20:45:00Z"
+}
