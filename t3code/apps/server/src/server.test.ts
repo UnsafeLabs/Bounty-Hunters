@@ -485,6 +485,7 @@ const buildAppUnderTest = (options?: {
       WorkspaceFileSystemLive.pipe(
         Layer.provide(WorkspacePathsLive),
         Layer.provide(workspaceEntriesLayer),
+        Layer.provideMerge(gitVcsDriverLayer),
       ),
       ProjectFaviconResolverLive,
     );

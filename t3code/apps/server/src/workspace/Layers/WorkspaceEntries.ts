@@ -480,15 +480,17 @@ export const makeWorkspaceEntries = Effect.gen(function* () {
       const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
       return yield* Cache.get(workspaceIndexCache, normalizedCwd).pipe(
         Effect.map((index) => {
-          const normalizedQuery = normalizeSearchQuery(input.query, {
+          const trimmedQuery = normalizeSearchQuery(input.query, {
             trimLeadingPattern: /^[@./]+/,
           });
+          const listsAllEntries = trimmedQuery.length === 0;
+          const normalizedQuery = trimmedQuery;
           const limit = Math.max(0, Math.floor(input.limit));
           const rankedEntries: RankedWorkspaceEntry[] = [];
           let matchedEntryCount = 0;
 
           for (const entry of index.entries) {
-            const score = scoreEntry(entry, normalizedQuery);
+            const score = listsAllEntries ? 0 : scoreEntry(entry, normalizedQuery);
             if (score === null) {
               continue;
             }

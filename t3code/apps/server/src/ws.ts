@@ -24,6 +24,7 @@ import {
   OrchestrationGetSnapshotError,
   OrchestrationGetTurnDiffError,
   ORCHESTRATION_WS_METHODS,
+  ProjectMoveEntriesError,
   ProjectSearchEntriesError,
   ProjectWriteFileError,
   OrchestrationReplayEventsError,
@@ -972,6 +973,22 @@ const makeWsRpcLayer = (currentSessionId: AuthSessionId) =>
                   ? "Workspace file path must stay within the project root."
                   : "Failed to write workspace file";
                 return new ProjectWriteFileError({
+                  message,
+                  cause,
+                });
+              }),
+            ),
+            { "rpc.aggregate": "workspace" },
+          ),
+        [WS_METHODS.projectsMoveEntries]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.projectsMoveEntries,
+            workspaceFileSystem.moveEntries(input).pipe(
+              Effect.mapError((cause) => {
+                const message = isWorkspacePathOutsideRootError(cause)
+                  ? "Workspace move paths must stay within the project root."
+                  : "Failed to move workspace entries";
+                return new ProjectMoveEntriesError({
                   message,
                   cause,
                 });

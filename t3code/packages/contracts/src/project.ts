@@ -53,3 +53,37 @@ export class ProjectWriteFileError extends Schema.TaggedErrorClass<ProjectWriteF
     cause: Schema.optional(Schema.Defect),
   },
 ) {}
+
+export const ProjectMoveEntriesInput = Schema.Struct({
+  cwd: TrimmedNonEmptyString,
+  moves: Schema.Array(
+    Schema.Struct({
+      relativePath: TrimmedNonEmptyString.check(
+        Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH),
+      ),
+      targetDirectory: TrimmedNonEmptyString.check(
+        Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH),
+      ),
+    }),
+  ).check(Schema.isMinLength(1)),
+});
+export type ProjectMoveEntriesInput = typeof ProjectMoveEntriesInput.Type;
+
+export const ProjectMoveEntriesResult = Schema.Struct({
+  movedEntries: Schema.Array(
+    Schema.Struct({
+      relativePath: TrimmedNonEmptyString,
+      targetDirectory: TrimmedNonEmptyString,
+      strategy: Schema.Literals(["git-mv", "rename"]),
+    }),
+  ),
+});
+export type ProjectMoveEntriesResult = typeof ProjectMoveEntriesResult.Type;
+
+export class ProjectMoveEntriesError extends Schema.TaggedErrorClass<ProjectMoveEntriesError>()(
+  "ProjectMoveEntriesError",
+  {
+    message: TrimmedNonEmptyString,
+    cause: Schema.optional(Schema.Defect),
+  },
+) {}

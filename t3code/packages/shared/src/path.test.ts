@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildMoveDestinationPath,
   isExplicitRelativePath,
   isUncPath,
   isWindowsAbsolutePath,
@@ -30,5 +31,21 @@ describe("path helpers", () => {
     expect(isExplicitRelativePath("./repo")).toBe(true);
     expect(isExplicitRelativePath("..\\repo")).toBe(true);
     expect(isExplicitRelativePath("~/repo")).toBe(false);
+  });
+
+  it("builds move destination paths", () => {
+    expect(
+      buildMoveDestinationPath({ relativePath: "src/notes.md", targetDirectory: "docs" }),
+    ).toBe("docs/notes.md");
+    expect(buildMoveDestinationPath({ relativePath: "notes.md", targetDirectory: "docs" })).toBe(
+      "docs/notes.md",
+    );
+  });
+
+  it("treats same-directory moves as no-ops", () => {
+    expect(
+      buildMoveDestinationPath({ relativePath: "src/notes.md", targetDirectory: "src" }),
+    ).toBeNull();
+    expect(buildMoveDestinationPath({ relativePath: "notes.md", targetDirectory: "" })).toBeNull();
   });
 });

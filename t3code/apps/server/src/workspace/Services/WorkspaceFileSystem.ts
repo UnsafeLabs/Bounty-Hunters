@@ -10,7 +10,12 @@ import * as Schema from "effect/Schema";
 import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 
-import type { ProjectWriteFileInput, ProjectWriteFileResult } from "@t3tools/contracts";
+import type {
+  ProjectMoveEntriesInput,
+  ProjectMoveEntriesResult,
+  ProjectWriteFileInput,
+  ProjectWriteFileResult,
+} from "@t3tools/contracts";
 import { WorkspacePathOutsideRootError } from "./WorkspacePaths.ts";
 
 export class WorkspaceFileSystemError extends Schema.TaggedErrorClass<WorkspaceFileSystemError>()(
@@ -38,6 +43,19 @@ export interface WorkspaceFileSystemShape {
     input: ProjectWriteFileInput,
   ) => Effect.Effect<
     ProjectWriteFileResult,
+    WorkspaceFileSystemError | WorkspacePathOutsideRootError
+  >;
+
+  /**
+   * Move workspace entries into target directories.
+   *
+   * Git-tracked entries are moved with `git mv` to preserve history; other
+   * entries use a plain filesystem rename.
+   */
+  readonly moveEntries: (
+    input: ProjectMoveEntriesInput,
+  ) => Effect.Effect<
+    ProjectMoveEntriesResult,
     WorkspaceFileSystemError | WorkspacePathOutsideRootError
   >;
 }

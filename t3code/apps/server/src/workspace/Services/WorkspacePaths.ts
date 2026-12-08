@@ -89,6 +89,7 @@ export interface WorkspacePathsShape {
   readonly resolveRelativePathWithinRoot: (input: {
     workspaceRoot: string;
     relativePath: string;
+    targetDirectory?: string;
   }) => Effect.Effect<
     { absolutePath: string; relativePath: string },
     WorkspacePathOutsideRootError

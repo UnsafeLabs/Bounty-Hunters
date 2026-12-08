@@ -6,6 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import { ServerConfig } from "../../config.ts";
+import * as GitVcsDriver from "../../vcs/GitVcsDriver.ts";
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../../vcs/VcsProcess.ts";
 import { WorkspaceEntries } from "../Services/WorkspaceEntries.ts";
@@ -17,6 +18,7 @@ import { WorkspacePathsLive } from "./WorkspacePaths.ts";
 const ProjectLayer = WorkspaceFileSystemLive.pipe(
   Layer.provide(WorkspacePathsLive),
   Layer.provide(WorkspaceEntriesLive.pipe(Layer.provide(WorkspacePathsLive))),
+  Layer.provideMerge(GitVcsDriver.layer),
 );
 
 const TestLayer = Layer.empty.pipe(
@@ -134,6 +136,100 @@ it.layer(TestLayer)("WorkspaceFileSystemLive", (it) => {
           .stat(escapedPath)
           .pipe(Effect.catch(() => Effect.succeed(null)));
         expect(escapedStat).toBeNull();
+      }),
+    );
+  });
+
+  describe("moveEntries", () => {
+    it.effect("moves untracked files with a plain rename", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem;
+        const cwd = yield* makeTempDir;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const pathService = yield* Path.Path;
+        yield* writeTextFile(cwd, "src/notes.md", "hello\n");
+
+        const result = yield* workspaceFileSystem.moveEntries({
+          cwd,
+          moves: [{ relativePath: "src/notes.md", targetDirectory: "docs" }],
+        });
+
+        expect(result.movedEntries).toEqual([
+          { relativePath: "src/notes.md", targetDirectory: "docs", strategy: "rename" },
+        ]);
+        const moved = yield* fileSystem
+          .readFileString(pathService.join(cwd, "docs/notes.md"))
+          .pipe(Effect.orDie);
+        expect(moved).toBe("hello\n");
+      }),
+    );
+
+    it.effect("moves git-tracked files with git mv", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem;
+        const vcsDriver = yield* GitVcsDriver.GitVcsDriver;
+        const cwd = yield* makeTempDir;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const pathService = yield* Path.Path;
+        yield* fileSystem
+          .makeDirectory(pathService.join(cwd, "src"), { recursive: true })
+          .pipe(Effect.orDie);
+        yield* fileSystem
+          .writeFileString(pathService.join(cwd, "src/notes.md"), "hello\n")
+          .pipe(Effect.orDie);
+        yield* vcsDriver.execute({
+          operation: "test.gitInit",
+          cwd,
+          args: ["init", "-b", "main"],
+        });
+        yield* vcsDriver.execute({
+          operation: "test.gitAdd",
+          cwd,
+          args: ["add", "src/notes.md"],
+        });
+
+        const result = yield* workspaceFileSystem.moveEntries({
+          cwd,
+          moves: [{ relativePath: "src/notes.md", targetDirectory: "docs" }],
+        });
+
+        expect(result.movedEntries).toEqual([
+          { relativePath: "src/notes.md", targetDirectory: "docs", strategy: "git-mv" },
+        ]);
+        const moved = yield* fileSystem
+          .readFileString(pathService.join(cwd, "docs/notes.md"))
+          .pipe(Effect.orDie);
+        expect(moved).toBe("hello\n");
+
+        const statusResult = yield* vcsDriver.execute({
+          operation: "test.gitStatus",
+          cwd,
+          args: ["status", "--porcelain"],
+        });
+        // A staged rename keeps history: status must not show the old path as untracked.
+        expect(statusResult.stdout).toContain("docs/notes.md");
+        expect(statusResult.stdout).not.toContain("src/notes.md\n??");
+      }),
+    );
+
+    it.effect("invalidates the workspace entry cache after moves", () =>
+      Effect.gen(function* () {
+        const workspaceFileSystem = yield* WorkspaceFileSystem;
+        const workspaceEntries = yield* WorkspaceEntries;
+        const cwd = yield* makeTempDir;
+        yield* writeTextFile(cwd, "src/notes.md", "hello\n");
+
+        const beforeMove = yield* workspaceEntries.search({ cwd, query: "notes", limit: 10 });
+        expect(beforeMove.entries.map((entry) => entry.path)).toContain("src/notes.md");
+
+        yield* workspaceFileSystem.moveEntries({
+          cwd,
+          moves: [{ relativePath: "src/notes.md", targetDirectory: "docs" }],
+        });
+
+        const afterMove = yield* workspaceEntries.search({ cwd, query: "notes", limit: 10 });
+        expect(afterMove.entries.map((entry) => entry.path)).toContain("docs/notes.md");
+        expect(afterMove.entries.map((entry) => entry.path)).not.toContain("src/notes.md");
       }),
     );
   });

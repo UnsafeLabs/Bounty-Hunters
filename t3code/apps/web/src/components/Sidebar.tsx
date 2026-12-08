@@ -18,6 +18,7 @@ import {
   ThreadStatusLabel,
 } from "./ThreadStatusIndicators";
 import { ProjectFavicon } from "./ProjectFavicon";
+import { SidebarFileTree } from "./SidebarFileTree";
 import { autoAnimate } from "@formkit/auto-animate";
 import React, { useCallback, useEffect, memo, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -2071,6 +2072,10 @@ const SidebarProjectItem = memo(function SidebarProjectItem(props: SidebarProjec
           </TooltipPopup>
         </Tooltip>
       </div>
+
+      {projectExpanded ? (
+        <SidebarFileTree environmentId={project.environmentId} projectCwd={project.cwd} />
+      ) : null}
 
       <SidebarProjectThreadList
         projectKey={project.projectKey}
