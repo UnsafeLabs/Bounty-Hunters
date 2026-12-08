@@ -1,3 +1,4 @@
+// @effect-diagnostics globalTimers:off
 let nextServerRequestId = 10_000;
 let pendingSkillsListRequestId: number | string | null = null;
 let pendingUserInputRequestId: number | null = null;
@@ -26,6 +27,91 @@ const sendRequest = (method: string, params: unknown) => {
   return id;
 };
 
+const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+
+const later = (fn: () => void, ms: number) => {
+  const timer = setTimeout(() => {
+    pendingTimers.delete(timer);
+    fn();
+  }, ms);
+  pendingTimers.add(timer);
+};
+
+const clearTimers = () => {
+  for (const timer of pendingTimers) {
+    clearTimeout(timer);
+  }
+  pendingTimers.clear();
+};
+
+const turnIdFor = (threadId: string) => `turn-${threadId}`;
+
+const emitTurnCompleted = (
+  threadId: string,
+  turnId: string,
+  status: "completed" | "failed" | "interrupted",
+  text: string,
+) => {
+  writeMessage({
+    method: "turn/completed",
+    params: {
+      threadId,
+      turn: {
+        id: turnId,
+        items: text.length === 0 ? [] : [{ id: `item-${turnId}`, text, type: "agentMessage" }],
+        status,
+        ...(status === "failed" ? { error: { message: "mock turn failure" } } : {}),
+      },
+    },
+  });
+};
+
+const runStreamingTurn = (threadId: string, turnId: string, directive: string) => {
+  const [mode, ...rest] = directive.split(":");
+  const text = rest.join(":") || "streamed response";
+  const chunks = text.match(/\S+\s*/g) ?? [text];
+
+  if (mode === "fail") {
+    later(() => {
+      writeMessage({
+        method: "item/agentMessage/delta",
+        params: { delta: "partial", itemId: `item-${turnId}`, threadId, turnId },
+      });
+      emitTurnCompleted(threadId, turnId, "failed", "partial");
+    }, 5);
+    return;
+  }
+
+  if (mode === "stall") {
+    later(() => {
+      writeMessage({
+        method: "item/agentMessage/delta",
+        params: { delta: "first", itemId: `item-${turnId}`, threadId, turnId },
+      });
+    }, 5);
+    return;
+  }
+
+  const delay = mode === "slow" ? Number(process.env["MOCK_CHUNK_DELAY_MS"] ?? 25) : 0;
+  const emit = (index: number) => {
+    if (index >= chunks.length) {
+      emitTurnCompleted(threadId, turnId, "completed", text);
+      return;
+    }
+    writeMessage({
+      method: "item/agentMessage/delta",
+      params: {
+        delta: chunks[index],
+        itemId: `item-${turnId}`,
+        threadId,
+        turnId,
+      },
+    });
+    later(() => emit(index + 1), delay);
+  };
+  emit(0);
+};
+
 const handleMethod = (message: Record<string, unknown>) => {
   const method = message.method;
   if (typeof method !== "string") {
@@ -52,6 +138,38 @@ const handleMethod = (message: Record<string, unknown>) => {
           turnId: "turn-1",
         },
       });
+      return;
+    }
+    case "turn/start": {
+      const params = message.params as Record<string, unknown>;
+      const threadId = String(params["threadId"]);
+      const input = (params["input"] as Array<{ text?: string }> | undefined) ?? [];
+      const directive = input[0]?.text ?? "complete:streamed response";
+      const turnId = turnIdFor(threadId);
+      if (directive.startsWith("static:")) {
+        const text = directive.slice("static:".length);
+        respond(message.id as number | string, {
+          turn: {
+            id: turnId,
+            items: [{ id: `item-${turnId}`, text, type: "agentMessage" }],
+            status: "completed",
+          },
+        });
+        return;
+      }
+      respond(message.id as number | string, {
+        turn: { id: turnId, items: [], status: "inProgress" },
+      });
+      runStreamingTurn(threadId, turnId, directive);
+      return;
+    }
+    case "turn/interrupt": {
+      const params = message.params as Record<string, unknown>;
+      const threadId = String(params["threadId"]);
+      const turnId = String(params["turnId"]);
+      clearTimers();
+      respond(message.id as number | string, {});
+      emitTurnCompleted(threadId, turnId, "interrupted", "");
       return;
     }
     case "account/read": {

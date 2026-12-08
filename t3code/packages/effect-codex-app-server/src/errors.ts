@@ -58,6 +58,18 @@ export class CodexAppServerTransportError extends Schema.TaggedErrorClass<CodexA
   }
 }
 
+export class CodexAppServerStreamTimeoutError extends Schema.TaggedErrorClass<CodexAppServerStreamTimeoutError>()(
+  "CodexAppServerStreamTimeoutError",
+  {
+    turnId: Schema.String,
+    idleMs: Schema.Number,
+  },
+) {
+  override get message() {
+    return `Codex turn ${this.turnId} produced no output for ${this.idleMs}ms`;
+  }
+}
+
 export class CodexAppServerRequestError extends Schema.TaggedErrorClass<CodexAppServerRequestError>()(
   "CodexAppServerRequestError",
   {
@@ -140,6 +152,7 @@ export const CodexAppServerError = Schema.Union([
   CodexAppServerProcessExitedError,
   CodexAppServerProtocolParseError,
   CodexAppServerTransportError,
+  CodexAppServerStreamTimeoutError,
 ]);
 
 export type CodexAppServerError = typeof CodexAppServerError.Type;
