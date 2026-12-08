@@ -136,6 +136,28 @@ export const DesktopThemeSchema = Schema.Literals(["light", "dark", "system"]);
 export const DesktopUpdateChannelSchema = Schema.Literals(["latest", "nightly"]);
 export const DesktopAppStageLabelSchema = Schema.Literals(["Alpha", "Dev", "Nightly"]);
 
+export const DesktopTrayStatusSchema = Schema.Literals([
+  "connected",
+  "reconnecting",
+  "connecting",
+  "error",
+  "disconnected",
+  "offline",
+]);
+export type DesktopTrayStatus = typeof DesktopTrayStatusSchema.Type;
+
+export interface DesktopTrayState {
+  status: DesktopTrayStatus;
+  projectName: string | null;
+  recentProjects?: readonly string[];
+}
+
+export const DesktopTrayStateSchema = Schema.Struct({
+  status: DesktopTrayStatusSchema,
+  projectName: Schema.NullOr(Schema.String),
+  recentProjects: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+
 export interface DesktopAppBranding {
   baseName: string;
   stageLabel: DesktopAppStageLabel;
@@ -415,6 +437,7 @@ export interface DesktopBridge {
   ) => Promise<T | null>;
   openExternal: (url: string) => Promise<boolean>;
   onMenuAction: (listener: (action: string) => void) => () => void;
+  setTrayStatus: (status: DesktopTrayState) => Promise<void>;
   getUpdateState: () => Promise<DesktopUpdateState>;
   setUpdateChannel: (channel: DesktopUpdateChannel) => Promise<DesktopUpdateState>;
   checkForUpdate: () => Promise<DesktopUpdateCheckResult>;
