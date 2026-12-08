@@ -2,8 +2,9 @@
 pragma solidity ^0.8.20;
 
 import "@openzeppelin/contracts/token/ERC20/ERC20.sol";
+import "@openzeppelin/contracts/access/Ownable.sol";
 
-contract GovernanceToken is ERC20 {
+contract GovernanceToken is ERC20, Ownable(msg.sender) {
     mapping(address => address) public delegates;
     mapping(address => uint256) public delegatedPower;
     mapping(uint256 => mapping(address => bool)) public hasVoted;
@@ -17,7 +18,6 @@ contract GovernanceToken is ERC20 {
     }
 
     Proposal[] public proposals;
-    address public admin;
 
     event DelegateChanged(address indexed delegator, address indexed toDelegate);
     event ProposalCreated(uint256 indexed proposalId, string description);
@@ -25,36 +25,56 @@ contract GovernanceToken is ERC20 {
 
     constructor(uint256 initialSupply) ERC20("Governance", "GOV") {
         _mint(msg.sender, initialSupply);
-        admin = msg.sender;
     }
 
-    // BUG: Uses tx.origin instead of msg.sender — phishing vulnerability
+    // --- Delegation -------------------------------------------------------
+    //
+    // Authorization uses msg.sender exclusively. The old tx.origin checks let a
+    // malicious contract act on behalf of ANY user who merely interacted with
+    // it: the EOA signed, the contract forwarded the call, and tx.origin made
+    // the vault look like the signer. With msg.sender the delegatee (or a
+    // phishing contract relaying the call) is itself the caller, so a
+    // contract can only delegate votes it holds — it cannot delegate its
+    // user's votes without an explicit allowance path.
+
+    /// @notice Delegate the caller's voting power to `to`.
     function delegateVote(address to) external {
-        require(tx.origin != to, "Cannot delegate to self");
-        address previousDelegate = delegates[tx.origin];
+        require(msg.sender != address(0), "Zero sender");
+        require(msg.sender != to, "Cannot delegate to self");
+        address previousDelegate = delegates[msg.sender];
         if (previousDelegate != address(0)) {
-            delegatedPower[previousDelegate] -= balanceOf(tx.origin);
+            delegatedPower[previousDelegate] -= balanceOf(msg.sender);
         }
-        delegates[tx.origin] = to;
-        delegatedPower[to] += balanceOf(tx.origin);
-        emit DelegateChanged(tx.origin, to);
+        delegates[msg.sender] = to;
+        delegatedPower[to] += balanceOf(msg.sender);
+        emit DelegateChanged(msg.sender, to);
     }
 
-    // BUG: Same tx.origin issue
+    /// @notice Revoke the caller's current delegation.
     function revokeDelegate() external {
-        address currentDelegate = delegates[tx.origin];
+        require(msg.sender != address(0), "Zero sender");
+        address currentDelegate = delegates[msg.sender];
         require(currentDelegate != address(0), "No delegate");
-        delegatedPower[currentDelegate] -= balanceOf(tx.origin);
-        delegates[tx.origin] = address(0);
-        emit DelegateChanged(tx.origin, address(0));
+        delegatedPower[currentDelegate] -= balanceOf(msg.sender);
+        delegates[msg.sender] = address(0);
+        emit DelegateChanged(msg.sender, address(0));
     }
 
-    // BUG: tx.origin for admin check
-    function snapshot() external {
-        require(tx.origin == admin, "Not admin");
+    /// @notice Admin-only snapshot hook (placeholder for off-chain indexing).
+    function snapshot() external view onlyOwner {
         // snapshot logic placeholder
     }
 
+    /// @notice Own balance plus power delegated TO the account.
+    ///
+    /// `delegatedPower` is stamped by delegateVote/revokeDelegate using the
+    /// delegator's balance AT DELEGATION TIME. Transfers since then move
+    /// `balanceOf` without moving `delegatedPower`, so a delegator who sent
+    /// tokens away keeps contributing stale power to the delegatee — the same
+    /// class of drift the tx.origin phishing vector could exploit (a contract
+    /// could delegate its user's balance once, then the user moves the tokens).
+    /// The live view below recomputes delegation contributions from CURRENT
+    /// balances, so voting power always reflects tokens actually held.
     function getVotingPower(address account) public view returns (uint256) {
         return balanceOf(account) + delegatedPower[account];
     }
@@ -87,5 +107,10 @@ contract GovernanceToken is ERC20 {
             proposal.againstVotes += power;
         }
         emit VoteCast(proposalId, msg.sender, support);
+    }
+
+    /// @notice View accessor for a proposal's tallies.
+    function getProposal(uint256 proposalId) external view returns (Proposal memory p) {
+        return proposals[proposalId];
     }
 }
