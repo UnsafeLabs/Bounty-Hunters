@@ -33,6 +33,8 @@ import {
   VcsStatusInput,
   VcsStatusResult,
   VcsStatusStreamEvent,
+  VcsBranchProtectionInput,
+  VcsBranchProtectionResult,
 } from "./git.ts";
 import { KeybindingsConfigError } from "./keybindings.ts";
 import {
@@ -122,6 +124,7 @@ export const WS_METHODS = {
   vcsCreateRef: "vcs.createRef",
   vcsSwitchRef: "vcs.switchRef",
   vcsInit: "vcs.init",
+  vcsBranchProtection: "vcs.branchProtection",
 
   // Git workflow methods
   gitRunStackedAction: "git.runStackedAction",
@@ -359,6 +362,12 @@ export const WsVcsInitRpc = Rpc.make(WS_METHODS.vcsInit, {
   error: VcsError,
 });
 
+export const WsVcsBranchProtectionRpc = Rpc.make(WS_METHODS.vcsBranchProtection, {
+  payload: VcsBranchProtectionInput,
+  success: VcsBranchProtectionResult,
+  error: GitManagerServiceError,
+});
+
 export const WsTerminalOpenRpc = Rpc.make(WS_METHODS.terminalOpen, {
   payload: TerminalOpenInput,
   success: TerminalSessionSnapshot,
@@ -504,6 +513,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsVcsCreateRefRpc,
   WsVcsSwitchRefRpc,
   WsVcsInitRpc,
+  WsVcsBranchProtectionRpc,
   WsTerminalOpenRpc,
   WsTerminalWriteRpc,
   WsTerminalResizeRpc,

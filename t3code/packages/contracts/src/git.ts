@@ -418,3 +418,32 @@ export const GitActionProgressEvent = Schema.Union([
   GitActionFailedEvent,
 ]);
 export type GitActionProgressEvent = typeof GitActionProgressEvent.Type;
+
+// Branch protection
+
+export const VcsBranchProtection = Schema.Struct({
+  isProtected: Schema.Boolean,
+  requiresPullRequestReview: Schema.Boolean,
+  requiredReviewCount: NonNegativeInt,
+  requiredStatusChecks: Schema.Array(TrimmedNonEmptyStringSchema),
+  allowForcePush: Schema.Boolean,
+});
+export type VcsBranchProtection = typeof VcsBranchProtection.Type;
+
+export const BranchProtectionRule = Schema.Struct({
+  pattern: TrimmedNonEmptyStringSchema,
+  protection: VcsBranchProtection,
+});
+export type BranchProtectionRule = typeof BranchProtectionRule.Type;
+
+export const VcsBranchProtectionInput = Schema.Struct({
+  cwd: TrimmedNonEmptyStringSchema,
+});
+export type VcsBranchProtectionInput = typeof VcsBranchProtectionInput.Type;
+
+export const VcsBranchProtectionResult = Schema.Struct({
+  isRepo: Schema.Boolean,
+  branch: Schema.NullOr(TrimmedNonEmptyStringSchema),
+  protectedBranches: Schema.Array(BranchProtectionRule),
+});
+export type VcsBranchProtectionResult = typeof VcsBranchProtectionResult.Type;

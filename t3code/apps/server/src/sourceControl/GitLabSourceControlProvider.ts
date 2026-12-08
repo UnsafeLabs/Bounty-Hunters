@@ -140,6 +140,10 @@ export const make = Effect.fn("makeGitLabSourceControlProvider")(function* () {
       gitlab
         .checkoutMergeRequest(input)
         .pipe(Effect.mapError((error) => providerError("checkoutChangeRequest", error))),
+    getBranchProtection: (input) =>
+      gitlab
+        .getBranchProtection({ cwd: input.cwd })
+        .pipe(Effect.mapError((error) => providerError("getBranchProtection", error))),
   });
 });
 
