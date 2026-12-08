@@ -1,8 +1,8 @@
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime";
 import type { EnvironmentId, VcsRef, ThreadId } from "@t3tools/contracts";
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, LockIcon } from "lucide-react";
 import {
   useCallback,
   useDeferredValue,
@@ -16,7 +16,11 @@ import {
 
 import { useComposerDraftStore, type DraftId } from "../composerDraftStore";
 import { readEnvironmentApi } from "../environmentApi";
-import { gitBranchSearchInfiniteQueryOptions, gitQueryKeys } from "../lib/gitReactQuery";
+import {
+  gitBranchProtectionQueryOptions,
+  gitBranchSearchInfiniteQueryOptions,
+  gitQueryKeys,
+} from "../lib/gitReactQuery";
 import { useGitStatus } from "../lib/gitStatusState";
 import { newCommandId } from "../lib/utils";
 import { cn } from "../lib/utils";
@@ -32,6 +36,10 @@ import {
   resolveEffectiveEnvMode,
   shouldIncludeBranchPickerItem,
 } from "./BranchToolbar.logic";
+import {
+  buildBranchProtectionTooltipCopy,
+  resolveBranchProtectionForBranch,
+} from "./GitActionsControl.logic";
 import { Button } from "./ui/button";
 import {
   Combobox,
@@ -44,6 +52,7 @@ import {
   ComboboxStatus,
   ComboboxTrigger,
 } from "./ui/combobox";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 import { stackedThreadToast, toastManager } from "./ui/toast";
 
 interface BranchToolbarBranchSelectorProps {
@@ -202,6 +211,9 @@ export function BranchToolbarBranchSelector({
   const deferredBranchQuery = useDeferredValue(branchQuery);
 
   const branchStatusQuery = useGitStatus({ environmentId, cwd: branchCwd });
+  const branchProtectionQuery = useQuery(
+    gitBranchProtectionQueryOptions({ environmentId, cwd: branchCwd }),
+  );
   const trimmedBranchQuery = branchQuery.trim();
   const deferredTrimmedBranchQuery = deferredBranchQuery.trim();
 
@@ -496,6 +508,37 @@ export function BranchToolbarBranchSelector({
     resolvedActiveBranch,
   });
 
+  const activeBranchProtection = resolveBranchProtectionForBranch(
+    branchProtectionQuery.data ?? null,
+    canonicalActiveBranch ?? resolvedActiveBranch ?? currentGitBranch,
+  );
+
+  function renderBranchProtectionLock(protection: typeof activeBranchProtection) {
+    if (protection === null) return null;
+    const tooltipCopy = buildBranchProtectionTooltipCopy(protection);
+    return (
+      <Tooltip>
+        <TooltipTrigger
+          render={<span className="inline-flex shrink-0 items-center" />}
+          onClick={(event) => {
+            event.stopPropagation();
+          }}
+        >
+          <LockIcon className="size-3 shrink-0 text-muted-foreground" aria-label="Protected ref" />
+          <span className="sr-only">Protected ref</span>
+        </TooltipTrigger>
+        <TooltipPopup side="top" align="start" className="max-w-72">
+          <span className="block font-medium">{tooltipCopy.title}</span>
+          {tooltipCopy.details.map((detail) => (
+            <span key={detail} className="block">
+              {detail}
+            </span>
+          ))}
+        </TooltipPopup>
+      </Tooltip>
+    );
+  }
+
   function renderPickerItem(itemValue: string, index: number) {
     if (checkoutPullRequestItemValue && itemValue === checkoutPullRequestItemValue) {
       return (
@@ -563,8 +606,15 @@ export function BranchToolbarBranchSelector({
         onClick={() => selectBranch(refName)}
       >
         <div className="flex w-full items-center justify-between gap-2">
-          <span className="truncate">{itemValue}</span>
-          {badge && <span className="shrink-0 text-[10px] text-muted-foreground/45">{badge}</span>}
+          <span className="flex min-w-0 items-center gap-1">
+            <span className="truncate">{itemValue}</span>
+            {renderBranchProtectionLock(
+              resolveBranchProtectionForBranch(branchProtectionQuery.data ?? null, itemValue),
+            )}
+          </span>
+          <span className="flex shrink-0 items-center gap-1">
+            {badge && <span className="text-[10px] text-muted-foreground/45">{badge}</span>}
+          </span>
         </div>
       </ComboboxItem>
     );
@@ -594,7 +644,10 @@ export function BranchToolbarBranchSelector({
         className={cn("min-w-0 text-muted-foreground/70 hover:text-foreground/80", className)}
         disabled={(isBranchesSearchPending && refs.length === 0) || isBranchActionPending}
       >
-        <span className="min-w-0 max-w-[240px] truncate">{triggerLabel}</span>
+        <span className="flex min-w-0 items-center gap-1">
+          <span className="min-w-0 max-w-[240px] truncate">{triggerLabel}</span>
+          {renderBranchProtectionLock(activeBranchProtection)}
+        </span>
         <ChevronDownIcon className="shrink-0" />
       </ComboboxTrigger>
       <ComboboxPopup align="end" side="top" className="w-80">

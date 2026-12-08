@@ -1,6 +1,8 @@
 import type {
   GitRunStackedActionResult,
   GitStackedAction,
+  VcsBranchProtection,
+  VcsBranchProtectionResult,
   VcsStatusResult,
 } from "@t3tools/contracts";
 import { isTemporaryWorktreeBranch } from "@t3tools/shared/git";
@@ -15,12 +17,13 @@ export type GitActionIconName = "commit" | "push" | "pr";
 export type GitDialogAction = "commit" | "push" | "create_pr";
 
 export interface GitActionMenuItem {
-  id: "commit" | "push" | "pr";
+  id: "commit" | "push" | "force_push" | "pr";
   label: string;
   disabled: boolean;
   icon: GitActionIconName;
   kind: "open_dialog" | "open_pr";
   dialogAction?: GitDialogAction;
+  disabledReason?: string;
 }
 
 export interface GitQuickAction {
@@ -49,6 +52,18 @@ function resolveChangeRequestTerminology(
   return gitStatus?.sourceControlProvider
     ? getChangeRequestTerminology(gitStatus.sourceControlProvider)
     : DEFAULT_CHANGE_REQUEST_TERMINOLOGY;
+}
+
+function forcePushMenuItem(canForcePush: boolean, disabledReason: string): GitActionMenuItem {
+  return {
+    id: "force_push",
+    label: "Force push",
+    disabled: !canForcePush,
+    icon: "push",
+    kind: "open_dialog",
+    dialogAction: "push",
+    disabledReason,
+  };
 }
 
 export function buildGitActionProgressStages(input: {
@@ -95,6 +110,7 @@ export function buildMenuItems(
   gitStatus: VcsStatusResult | null,
   isBusy: boolean,
   hasPrimaryRemote = true,
+  branchProtection: VcsBranchProtectionResult | null = null,
 ): GitActionMenuItem[] {
   if (!gitStatus) return [];
   const terminology = resolveChangeRequestTerminology(gitStatus);
@@ -112,6 +128,11 @@ export function buildMenuItems(
     !isBehind &&
     gitStatus.aheadCount > 0 &&
     (gitStatus.hasUpstream || canPushWithoutUpstream);
+  const forcePushBlockedByProtection = isForcePushDisabledOnBranch(
+    branchProtection,
+    gitStatus.refName,
+  );
+  const canForcePush = canPush && !forcePushBlockedByProtection;
   const canCreatePr =
     !isBusy &&
     hasBranch &&
@@ -145,6 +166,16 @@ export function buildMenuItems(
       kind: "open_dialog",
       dialogAction: "push",
     },
+    ...(hasBranch
+      ? [
+          forcePushMenuItem(
+            canForcePush,
+            forcePushBlockedByProtection
+              ? "Protected ref: force push is disabled by branch protection."
+              : "No local commits to force push.",
+          ),
+        ]
+      : []),
     hasOpenPr
       ? {
           id: "pr",
@@ -161,7 +192,117 @@ export function buildMenuItems(
           kind: "open_dialog",
           dialogAction: "create_pr",
         },
-  ];
+  ].filter((item): item is GitActionMenuItem => item !== null);
+}
+
+// ---------------------------------------------------------------------------
+// Branch protection helpers (#854)
+// ---------------------------------------------------------------------------
+
+export interface BranchProtectionTooltipCopy {
+  title: string;
+  details: string[];
+}
+
+/**
+ * Resolves the effective protection for a branch by intersecting the branch
+ * against every protected-branch rule pattern. Returns null when the branch
+ * is not protected (non-protected branches stay unchanged).
+ */
+export function resolveBranchProtectionForBranch(
+  result: VcsBranchProtectionResult | null,
+  branch: string | null,
+): VcsBranchProtection | null {
+  if (result === null || branch === null || !result.isRepo) {
+    return null;
+  }
+  const matches = result.protectedBranches.filter((rule) =>
+    branchMatchesPattern(branch, rule.pattern),
+  );
+  if (matches.length === 0) {
+    return null;
+  }
+  // Merge matching rules, keeping the most restrictive setting for each knob.
+  return {
+    isProtected: true,
+    requiresPullRequestReview: matches.some((rule) => rule.protection.requiresPullRequestReview),
+    requiredReviewCount: Math.max(...matches.map((rule) => rule.protection.requiredReviewCount)),
+    requiredStatusChecks: [
+      ...new Set(matches.flatMap((rule) => rule.protection.requiredStatusChecks)),
+    ],
+    allowForcePush: matches.every((rule) => rule.protection.allowForcePush),
+  };
+}
+
+/** Matches a branch name against a protection rule pattern (exact, `*` glob, or refs/heads/ prefix). */
+export function branchMatchesPattern(branch: string, pattern: string): boolean {
+  const normalized = pattern.trim();
+  if (normalized === "") return false;
+  const branchWithoutRefs = branch.startsWith("refs/heads/")
+    ? branch.slice("refs/heads/".length)
+    : branch;
+  const normalizedPattern = normalized.startsWith("refs/heads/")
+    ? normalized.slice("refs/heads/".length)
+    : normalized;
+  if (normalizedPattern === branchWithoutRefs) return true;
+  if (normalizedPattern === "*") return true;
+  const asteriskIndex = normalizedPattern.indexOf("*");
+  if (asteriskIndex === -1) return false;
+  const prefix = normalizedPattern.slice(0, asteriskIndex);
+  const suffix = normalizedPattern.slice(asteriskIndex + 1);
+  return (
+    branchWithoutRefs.startsWith(prefix) &&
+    branchWithoutRefs.endsWith(suffix) &&
+    branchWithoutRefs.length >= prefix.length + suffix.length
+  );
+}
+
+export function isForcePushDisabledOnBranch(
+  result: VcsBranchProtectionResult | null,
+  branch: string | null,
+): boolean {
+  const protection = resolveBranchProtectionForBranch(result, branch);
+  return protection !== null && !protection.allowForcePush;
+}
+
+export function shouldWarnOnProtectedPush(
+  result: VcsBranchProtectionResult | null,
+  branch: string | null,
+): boolean {
+  const protection = resolveBranchProtectionForBranch(result, branch);
+  return protection !== null && protection.requiresPullRequestReview;
+}
+
+export function resolveProtectedBranchPushWarningCopy(input: { branchName: string }): {
+  title: string;
+  description: string;
+  continueLabel: string;
+} {
+  return {
+    title: `Push to protected ref "${input.branchName}"?`,
+    description: `This ref requires a pull request review. Pushing directly updates the ref without a review round-trip.`,
+    continueLabel: "Push anyway",
+  };
+}
+
+export function buildBranchProtectionTooltipCopy(
+  protection: VcsBranchProtection,
+): BranchProtectionTooltipCopy {
+  const details: string[] = [];
+  if (protection.requiredReviewCount > 0) {
+    details.push(
+      `Requires ${protection.requiredReviewCount} approving review${
+        protection.requiredReviewCount === 1 ? "" : "s"
+      }`,
+    );
+  } else if (protection.requiresPullRequestReview) {
+    details.push("Requires a pull request review");
+  }
+  for (const check of protection.requiredStatusChecks) {
+    details.push(`Required status check: ${check}`);
+  }
+  details.push(protection.allowForcePush ? "Force push allowed" : "Force push disabled");
+  return { title: "Protected branch", details };
 }
 
 export function resolveQuickAction(

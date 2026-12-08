@@ -1,14 +1,21 @@
 import type { VcsStatusResult } from "@t3tools/contracts";
+import type { VcsBranchProtection, VcsBranchProtectionResult } from "@t3tools/contracts";
 import { assert, describe, it } from "vitest";
 import {
   buildGitActionProgressStages,
+  buildBranchProtectionTooltipCopy,
+  branchMatchesPattern,
   buildMenuItems,
+  isForcePushDisabledOnBranch,
   requiresDefaultBranchConfirmation,
   resolveAutoFeatureBranchName,
+  resolveBranchProtectionForBranch,
   resolveDefaultBranchActionDialogCopy,
   resolveLiveThreadBranchUpdate,
   resolveQuickAction,
+  resolveProtectedBranchPushWarningCopy,
   resolveThreadBranchUpdate,
+  shouldWarnOnProtectedPush,
 } from "./GitActionsControl.logic";
 
 function status(overrides: Partial<VcsStatusResult> = {}): VcsStatusResult {
@@ -81,6 +88,15 @@ describe("when: ref is clean and has an open PR", () => {
         dialogAction: "push",
       },
       {
+        id: "force_push",
+        label: "Force push",
+        disabled: true,
+        icon: "push",
+        kind: "open_dialog",
+        dialogAction: "push",
+        disabledReason: "No local commits to force push.",
+      },
+      {
         id: "pr",
         label: "View PR",
         disabled: false,
@@ -120,6 +136,15 @@ describe("when: actions are busy", () => {
         icon: "push",
         kind: "open_dialog",
         dialogAction: "push",
+      },
+      {
+        id: "force_push",
+        label: "Force push",
+        disabled: true,
+        icon: "push",
+        kind: "open_dialog",
+        dialogAction: "push",
+        disabledReason: "No local commits to force push.",
       },
       {
         id: "pr",
@@ -202,6 +227,15 @@ describe("when: ref is clean, ahead, and has an open PR", () => {
         dialogAction: "push",
       },
       {
+        id: "force_push",
+        label: "Force push",
+        disabled: false,
+        icon: "push",
+        kind: "open_dialog",
+        dialogAction: "push",
+        disabledReason: "No local commits to force push.",
+      },
+      {
         id: "pr",
         label: "View PR",
         disabled: false,
@@ -242,6 +276,15 @@ describe("when: ref is clean, ahead, and has no open PR", () => {
         dialogAction: "push",
       },
       {
+        id: "force_push",
+        label: "Force push",
+        disabled: false,
+        icon: "push",
+        kind: "open_dialog",
+        dialogAction: "push",
+        disabledReason: "No local commits to force push.",
+      },
+      {
         id: "pr",
         label: "Create PR",
         disabled: false,
@@ -272,7 +315,7 @@ describe("when: source control provider uses merge requests", () => {
       action: "create_pr",
       label: "Push & create MR",
     });
-    assert.deepInclude(items[2], {
+    assert.deepInclude(items[3], {
       id: "pr",
       label: "Create MR",
     });
@@ -328,6 +371,15 @@ describe("when: ref is clean, up to date, and has no open PR", () => {
         dialogAction: "push",
       },
       {
+        id: "force_push",
+        label: "Force push",
+        disabled: true,
+        icon: "push",
+        kind: "open_dialog",
+        dialogAction: "push",
+        disabledReason: "No local commits to force push.",
+      },
+      {
         id: "pr",
         label: "Create PR",
         disabled: true,
@@ -363,6 +415,15 @@ describe("when: ref is behind upstream", () => {
         icon: "push",
         kind: "open_dialog",
         dialogAction: "push",
+      },
+      {
+        id: "force_push",
+        label: "Force push",
+        disabled: true,
+        icon: "push",
+        kind: "open_dialog",
+        dialogAction: "push",
+        disabledReason: "No local commits to force push.",
       },
       {
         id: "pr",
@@ -455,6 +516,15 @@ describe("when: working tree has local changes", () => {
         dialogAction: "push",
       },
       {
+        id: "force_push",
+        label: "Force push",
+        disabled: true,
+        icon: "push",
+        kind: "open_dialog",
+        dialogAction: "push",
+        disabledReason: "No local commits to force push.",
+      },
+      {
         id: "pr",
         label: "Create PR",
         disabled: true,
@@ -495,6 +565,15 @@ describe("when: working tree has local changes", () => {
         icon: "push",
         kind: "open_dialog",
         dialogAction: "push",
+      },
+      {
+        id: "force_push",
+        label: "Force push",
+        disabled: false,
+        icon: "push",
+        kind: "open_dialog",
+        dialogAction: "push",
+        disabledReason: "No local commits to force push.",
       },
       {
         id: "pr",
@@ -569,6 +648,15 @@ describe("when: working tree has local changes and ref is behind upstream", () =
         icon: "push",
         kind: "open_dialog",
         dialogAction: "push",
+      },
+      {
+        id: "force_push",
+        label: "Force push",
+        disabled: true,
+        icon: "push",
+        kind: "open_dialog",
+        dialogAction: "push",
+        disabledReason: "No local commits to force push.",
       },
       {
         id: "pr",
@@ -703,6 +791,15 @@ describe("when: ref has no upstream configured", () => {
         dialogAction: "push",
       },
       {
+        id: "force_push",
+        label: "Force push",
+        disabled: true,
+        icon: "push",
+        kind: "open_dialog",
+        dialogAction: "push",
+        disabledReason: "No local commits to force push.",
+      },
+      {
         id: "pr",
         label: "Create PR",
         disabled: true,
@@ -766,6 +863,15 @@ describe("when: ref has no upstream configured", () => {
         icon: "push",
         kind: "open_dialog",
         dialogAction: "push",
+      },
+      {
+        id: "force_push",
+        label: "Force push",
+        disabled: false,
+        icon: "push",
+        kind: "open_dialog",
+        dialogAction: "push",
+        disabledReason: "No local commits to force push.",
       },
       {
         id: "pr",
@@ -860,6 +966,15 @@ describe("when: ref has no upstream configured", () => {
         icon: "push",
         kind: "open_dialog",
         dialogAction: "push",
+      },
+      {
+        id: "force_push",
+        label: "Force push",
+        disabled: true,
+        icon: "push",
+        kind: "open_dialog",
+        dialogAction: "push",
+        disabledReason: "No local commits to force push.",
       },
       {
         id: "pr",
@@ -1129,5 +1244,226 @@ describe("resolveAutoFeatureBranchName", () => {
   it("falls back to feature/update when no preferred name is provided", () => {
     const ref = resolveAutoFeatureBranchName(["main"]);
     assert.equal(ref, "feature/update");
+  });
+});
+
+function protection(overrides: Partial<VcsBranchProtection> = {}): VcsBranchProtection {
+  return {
+    isProtected: true,
+    requiresPullRequestReview: true,
+    requiredReviewCount: 1,
+    requiredStatusChecks: [],
+    allowForcePush: false,
+    ...overrides,
+  };
+}
+
+function protectionResult(
+  rules: ReadonlyArray<{ pattern: string; protection: VcsBranchProtection }>,
+  overrides: Partial<VcsBranchProtectionResult> = {},
+): VcsBranchProtectionResult {
+  return {
+    isRepo: true,
+    branch: rules[0]?.pattern ?? null,
+    protectedBranches: rules.map((rule) => ({
+      pattern: rule.pattern,
+      protection: rule.protection,
+    })),
+    ...overrides,
+  };
+}
+
+describe("branchMatchesPattern", () => {
+  it("matches exact branch names", () => {
+    assert.equal(branchMatchesPattern("main", "main"), true);
+    assert.equal(branchMatchesPattern("main", "release"), false);
+  });
+
+  it("matches refs/heads/ prefixed patterns and branches", () => {
+    assert.equal(branchMatchesPattern("main", "refs/heads/main"), true);
+    assert.equal(branchMatchesPattern("refs/heads/main", "main"), true);
+  });
+
+  it("matches wildcard suffix patterns", () => {
+    assert.equal(branchMatchesPattern("release/1.2", "release/*"), true);
+    assert.equal(branchMatchesPattern("releases/1.2", "release/*"), false);
+    assert.equal(branchMatchesPattern("release/main", "*/main"), true);
+    assert.equal(branchMatchesPattern("release/dev", "*/main"), false);
+  });
+
+  it("matches a bare asterisk against any branch", () => {
+    assert.equal(branchMatchesPattern("anything", "*"), true);
+  });
+
+  it("rejects empty patterns", () => {
+    assert.equal(branchMatchesPattern("main", "   "), false);
+  });
+});
+
+describe("resolveBranchProtectionForBranch", () => {
+  it("returns null when protection data is missing or branchless", () => {
+    assert.equal(resolveBranchProtectionForBranch(null, "main"), null);
+    assert.equal(resolveBranchProtectionForBranch(protectionResult([]), null), null);
+  });
+
+  it("returns null for non-repos", () => {
+    const result = protectionResult([{ pattern: "main", protection: protection() }], {
+      isRepo: false,
+    });
+    assert.equal(resolveBranchProtectionForBranch(result, "main"), null);
+  });
+
+  it("returns null for unprotected branches", () => {
+    const result = protectionResult([
+      { pattern: "main", protection: protection() },
+      { pattern: "release/*", protection: protection() },
+    ]);
+    assert.equal(resolveBranchProtectionForBranch(result, "feature/x"), null);
+  });
+
+  it("resolves matching protection rules", () => {
+    const result = protectionResult([
+      {
+        pattern: "main",
+        protection: protection({ requiredReviewCount: 2, requiredStatusChecks: ["ci"] }),
+      },
+    ]);
+    assert.deepEqual(resolveBranchProtectionForBranch(result, "main"), {
+      isProtected: true,
+      requiresPullRequestReview: true,
+      requiredReviewCount: 2,
+      requiredStatusChecks: ["ci"],
+      allowForcePush: false,
+    });
+  });
+
+  it("merges multiple matching rules keeping the most restrictive settings", () => {
+    const result = protectionResult([
+      {
+        pattern: "release/*",
+        protection: protection({ requiredReviewCount: 1, allowForcePush: true }),
+      },
+      {
+        pattern: "release/1.0",
+        protection: protection({
+          requiresPullRequestReview: false,
+          requiredReviewCount: 3,
+          requiredStatusChecks: ["lint"],
+          allowForcePush: false,
+        }),
+      },
+    ]);
+    assert.deepEqual(resolveBranchProtectionForBranch(result, "release/1.0"), {
+      isProtected: true,
+      requiresPullRequestReview: true,
+      requiredReviewCount: 3,
+      requiredStatusChecks: ["lint"],
+      allowForcePush: false,
+    });
+  });
+});
+
+describe("force push protection", () => {
+  it("disables force push when the branch protection forbids it", () => {
+    const result = protectionResult([{ pattern: "main", protection: protection() }]);
+    assert.equal(isForcePushDisabledOnBranch(result, "main"), true);
+    assert.equal(isForcePushDisabledOnBranch(result, "feature/x"), false);
+    assert.equal(isForcePushDisabledOnBranch(null, "main"), false);
+  });
+
+  it("allows force push when protection permits it", () => {
+    const result = protectionResult([
+      { pattern: "main", protection: protection({ allowForcePush: true }) },
+    ]);
+    assert.equal(isForcePushDisabledOnBranch(result, "main"), false);
+  });
+
+  it("buildMenuItems adds a disabled force push item on protected branches", () => {
+    const result = protectionResult([{ pattern: "main", protection: protection() }]);
+    const items = buildMenuItems(
+      status({ refName: "main", aheadCount: 2, pr: null }),
+      false,
+      true,
+      result,
+    );
+    const forcePush = items.find((item) => item.id === "force_push");
+    assert.ok(forcePush);
+    assert.equal(forcePush.label, "Force push");
+    assert.equal(forcePush.disabled, true);
+    assert.equal(
+      forcePush.disabledReason,
+      "Protected ref: force push is disabled by branch protection.",
+    );
+  });
+
+  it("buildMenuItems leaves force push available on unprotected branches", () => {
+    const items = buildMenuItems(status({ aheadCount: 2, pr: null }), false);
+    const forcePush = items.find((item) => item.id === "force_push");
+    assert.ok(forcePush);
+    assert.equal(forcePush.disabled, false);
+  });
+
+  it("buildMenuItems omits force push when detached", () => {
+    const items = buildMenuItems(status({ refName: null }), false);
+    assert.equal(
+      items.find((item) => item.id === "force_push"),
+      undefined,
+    );
+  });
+});
+
+describe("protected branch push warning", () => {
+  it("warns when the branch requires pull request review", () => {
+    const result = protectionResult([{ pattern: "main", protection: protection() }]);
+    assert.equal(shouldWarnOnProtectedPush(result, "main"), true);
+    assert.equal(shouldWarnOnProtectedPush(result, "feature/x"), false);
+  });
+
+  it("does not warn when review is not required", () => {
+    const result = protectionResult([
+      {
+        pattern: "main",
+        protection: protection({ requiresPullRequestReview: false, allowForcePush: false }),
+      },
+    ]);
+    assert.equal(shouldWarnOnProtectedPush(result, "main"), false);
+  });
+
+  it("builds warning dialog copy", () => {
+    const copy = resolveProtectedBranchPushWarningCopy({ branchName: "main" });
+    assert.equal(copy.title, 'Push to protected ref "main"?');
+    assert.include(copy.description, "pull request review");
+    assert.equal(copy.continueLabel, "Push anyway");
+  });
+});
+
+describe("buildBranchProtectionTooltipCopy", () => {
+  it("lists required reviews, status checks, and force push state", () => {
+    const copy = buildBranchProtectionTooltipCopy(
+      protection({
+        requiredReviewCount: 2,
+        requiredStatusChecks: ["ci", "lint"],
+        allowForcePush: false,
+      }),
+    );
+    assert.equal(copy.title, "Protected branch");
+    assert.deepEqual(copy.details, [
+      "Requires 2 approving reviews",
+      "Required status check: ci",
+      "Required status check: lint",
+      "Force push disabled",
+    ]);
+  });
+
+  it("uses singular review wording and falls back to plain review wording", () => {
+    const singular = buildBranchProtectionTooltipCopy(
+      protection({ requiredReviewCount: 1, allowForcePush: true }),
+    );
+    assert.equal(singular.details[0], "Requires 1 approving review");
+    assert.equal(singular.details[singular.details.length - 1], "Force push allowed");
+    const plain = buildBranchProtectionTooltipCopy(
+      protection({ requiresPullRequestReview: true, requiredReviewCount: 0 }),
+    );
+    assert.include(plain.details[0] ?? "", "Requires a pull request review");
   });
 });

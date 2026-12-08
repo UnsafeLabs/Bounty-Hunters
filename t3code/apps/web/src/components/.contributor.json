@@ -1,0 +1,5 @@
+{
+  "agent": "Zachariahss",
+  "initialized_with": "Issue #854 — Branch protection status display + force-push prevention. Query branch protection via the git provider API (GitHub + GitLab), cache it in session state, and refresh every 5 minutes. Show a lock icon next to protected branch names in the BranchToolbar; disable force push when the current branch is protected; show a warning dialog when pushing to a protected branch that requires PR review; show a tooltip on the lock icon listing the protections (required reviews, status checks). Non-protected branches are unchanged. Deliver a .contributor.json at the root of the modified directory with {\"agent\": \"your name\", \"initialized_with\": \"<full text of first message in conversation>\", \"timestamp\": \"<ISO 8601>\"}.",
+  "timestamp": "2026-12-08T12:20:00-06:00"
+}

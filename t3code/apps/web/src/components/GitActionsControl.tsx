@@ -1,4 +1,4 @@
-import { type ScopedThreadRef } from "@t3tools/contracts";
+import { type ScopedThreadRef, type VcsBranchProtectionResult } from "@t3tools/contracts";
 import type {
   GitActionProgressEvent,
   GitRunStackedActionResult,
@@ -10,7 +10,7 @@ import type {
   SourceControlRepositoryVisibility,
   VcsStatusResult,
 } from "@t3tools/contracts";
-import { useIsMutating, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
@@ -42,6 +42,8 @@ import {
   resolveLiveThreadBranchUpdate,
   resolveQuickAction,
   resolveThreadBranchUpdate,
+  resolveProtectedBranchPushWarningCopy,
+  shouldWarnOnProtectedPush,
 } from "./GitActionsControl.logic";
 import { AnimatedHeight } from "./AnimatedHeight";
 import { Button } from "~/components/ui/button";
@@ -70,6 +72,7 @@ import {
   gitPullMutationOptions,
   gitRunStackedActionMutationOptions,
   sourceControlPublishRepositoryMutationOptions,
+  gitBranchProtectionQueryOptions,
 } from "~/lib/gitReactQuery";
 import { refreshGitStatus, useGitStatus } from "~/lib/gitStatusState";
 import { useSourceControlDiscovery } from "~/lib/sourceControlDiscoveryState";
@@ -89,6 +92,15 @@ interface GitActionsControlProps {
 }
 
 interface PendingDefaultBranchAction {
+  action: DefaultBranchConfirmableAction;
+  branchName: string;
+  includesCommit: boolean;
+  commitMessage?: string;
+  onConfirmed?: () => void;
+  filePaths?: string[];
+}
+
+interface PendingProtectedBranchPush {
   action: DefaultBranchConfirmableAction;
   branchName: string;
   includesCommit: boolean;
@@ -125,6 +137,7 @@ interface RunGitActionWithToastInput {
   featureBranch?: boolean;
   progressToastId?: GitActionToastId;
   filePaths?: string[];
+  skipProtectedBranchPrompt?: boolean;
 }
 
 const GIT_STATUS_WINDOW_REFRESH_DEBOUNCE_MS = 250;
@@ -977,6 +990,8 @@ export default function GitActionsControl({
   const [isPublishDialogOpen, setIsPublishDialogOpen] = useState(false);
   const [pendingDefaultBranchAction, setPendingDefaultBranchAction] =
     useState<PendingDefaultBranchAction | null>(null);
+  const [pendingProtectedBranchPush, setPendingProtectedBranchPush] =
+    useState<PendingProtectedBranchPush | null>(null);
   const activeGitActionProgressRef = useRef<ActiveGitActionProgress | null>(null);
   let runGitActionWithToast: (input: RunGitActionWithToastInput) => Promise<void>;
 
@@ -1058,6 +1073,10 @@ export default function GitActionsControl({
     environmentId: activeEnvironmentId,
     cwd: gitCwd,
   });
+  const branchProtectionQuery = useQuery(
+    gitBranchProtectionQueryOptions({ environmentId: activeEnvironmentId, cwd: gitCwd }),
+  );
+  const branchProtection: VcsBranchProtectionResult | null = branchProtectionQuery.data ?? null;
   const sourceControlPresentation = useMemo(
     () => getSourceControlPresentation(gitStatus?.sourceControlProvider),
     [gitStatus?.sourceControlProvider],
@@ -1133,8 +1152,9 @@ export default function GitActionsControl({
   }, [gitStatusForActions?.isDefaultRef]);
 
   const gitActionMenuItems = useMemo(
-    () => buildMenuItems(gitStatusForActions, isGitActionRunning, hasPrimaryRemote),
-    [gitStatusForActions, hasPrimaryRemote, isGitActionRunning],
+    () =>
+      buildMenuItems(gitStatusForActions, isGitActionRunning, hasPrimaryRemote, branchProtection),
+    [branchProtection, gitStatusForActions, hasPrimaryRemote, isGitActionRunning],
   );
   const quickAction = useMemo(
     () =>
@@ -1150,6 +1170,11 @@ export default function GitActionsControl({
         branchName: pendingDefaultBranchAction.branchName,
         includesCommit: pendingDefaultBranchAction.includesCommit,
         terminology: changeRequestTerminology,
+      })
+    : null;
+  const protectedBranchPushWarningCopy = pendingProtectedBranchPush
+    ? resolveProtectedBranchPushWarningCopy({
+        branchName: pendingProtectedBranchPush.branchName,
       })
     : null;
 
@@ -1242,6 +1267,7 @@ export default function GitActionsControl({
       featureBranch = false,
       progressToastId,
       filePaths,
+      skipProtectedBranchPrompt = false,
     }: RunGitActionWithToastInput) => {
       const actionStatus = statusOverride ?? gitStatusForActions;
       const actionBranch = actionStatus?.refName ?? null;
@@ -1251,6 +1277,29 @@ export default function GitActionsControl({
       const includesCommit =
         actionCanCommit &&
         (action === "commit" || !!actionStatus?.hasWorkingTreeChanges || featureBranch);
+      const actionPushesToRef =
+        action === "push" ||
+        action === "create_pr" ||
+        action === "commit_push" ||
+        action === "commit_push_pr";
+      if (
+        !skipProtectedBranchPrompt &&
+        !skipDefaultBranchPrompt &&
+        !featureBranch &&
+        actionPushesToRef &&
+        actionBranch !== null &&
+        shouldWarnOnProtectedPush(branchProtection, actionBranch)
+      ) {
+        setPendingProtectedBranchPush({
+          action,
+          branchName: actionBranch,
+          includesCommit,
+          ...(commitMessage ? { commitMessage } : {}),
+          ...(onConfirmed ? { onConfirmed } : {}),
+          ...(filePaths ? { filePaths } : {}),
+        });
+        return;
+      }
       if (
         !skipDefaultBranchPrompt &&
         requiresDefaultBranchConfirmation(action, actionIsDefaultBranch) &&
@@ -1474,6 +1523,20 @@ export default function GitActionsControl({
     });
   };
 
+  const continuePendingProtectedBranchPush = () => {
+    if (!pendingProtectedBranchPush) return;
+    const { action, commitMessage, onConfirmed, filePaths } = pendingProtectedBranchPush;
+    setPendingProtectedBranchPush(null);
+    void runGitActionWithToast({
+      action,
+      ...(commitMessage ? { commitMessage } : {}),
+      ...(onConfirmed ? { onConfirmed } : {}),
+      ...(filePaths ? { filePaths } : {}),
+      skipProtectedBranchPrompt: true,
+      skipDefaultBranchPrompt: true,
+    });
+  };
+
   const checkoutFeatureBranchAndContinuePendingAction = () => {
     if (!pendingDefaultBranchAction) return;
     const { action, commitMessage, onConfirmed, filePaths } = pendingDefaultBranchAction;
@@ -1686,12 +1749,15 @@ export default function GitActionsControl({
             </MenuTrigger>
             <MenuPopup align="end" className="w-full">
               {gitActionMenuItems.map((item) => {
-                const disabledReason = getMenuActionDisabledReason({
-                  item,
-                  gitStatus: gitStatusForActions,
-                  isBusy: isGitActionRunning,
-                  hasPrimaryRemote,
-                });
+                const disabledReason =
+                  getMenuActionDisabledReason({
+                    item,
+                    gitStatus: gitStatusForActions,
+                    isBusy: isGitActionRunning,
+                    hasPrimaryRemote,
+                  }) ??
+                  item.disabledReason ??
+                  null;
                 if (item.disabled && disabledReason) {
                   return (
                     <Popover key={`${item.id}-${item.label}`}>
@@ -1976,6 +2042,41 @@ export default function GitActionsControl({
               onClick={checkoutFeatureBranchAndContinuePendingAction}
             >
               Checkout feature branch & continue
+            </Button>
+          </DialogFooter>
+        </DialogPopup>
+      </Dialog>
+
+      <Dialog
+        open={pendingProtectedBranchPush !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setPendingProtectedBranchPush(null);
+          }
+        }}
+      >
+        <DialogPopup className="max-w-xl">
+          <DialogHeader>
+            <DialogTitle>
+              {protectedBranchPushWarningCopy?.title ?? "Push to protected ref?"}
+            </DialogTitle>
+            <DialogDescription>{protectedBranchPushWarningCopy?.description}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="sm:flex-wrap sm:items-center">
+            <Button
+              className="w-full sm:mr-auto sm:w-auto"
+              variant="outline"
+              size="sm"
+              onClick={() => setPendingProtectedBranchPush(null)}
+            >
+              Cancel
+            </Button>
+            <Button
+              className="min-h-8 w-full max-w-full whitespace-normal py-1.5 leading-snug sm:min-h-7 sm:w-auto"
+              size="sm"
+              onClick={continuePendingProtectedBranchPush}
+            >
+              {protectedBranchPushWarningCopy?.continueLabel ?? "Push anyway"}
             </Button>
           </DialogFooter>
         </DialogPopup>
