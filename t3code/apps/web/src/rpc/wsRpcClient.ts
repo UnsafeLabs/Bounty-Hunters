@@ -98,6 +98,7 @@ export interface WsRpcClient {
     readonly createRef: RpcUnaryMethod<typeof WS_METHODS.vcsCreateRef>;
     readonly switchRef: RpcUnaryMethod<typeof WS_METHODS.vcsSwitchRef>;
     readonly init: RpcUnaryMethod<typeof WS_METHODS.vcsInit>;
+    readonly branchProtection: RpcUnaryMethod<typeof WS_METHODS.vcsBranchProtection>;
   };
   /**
    * Git-specific workflows. Local repository mechanics live under `vcs`.
@@ -220,6 +221,8 @@ export function createWsRpcClient(transport: WsTransport): WsRpcClient {
       createRef: (input) => transport.request((client) => client[WS_METHODS.vcsCreateRef](input)),
       switchRef: (input) => transport.request((client) => client[WS_METHODS.vcsSwitchRef](input)),
       init: (input) => transport.request((client) => client[WS_METHODS.vcsInit](input)),
+      branchProtection: (input) =>
+        transport.request((client) => client[WS_METHODS.vcsBranchProtection](input)),
     },
     git: {
       runStackedAction: async (input, options) => {

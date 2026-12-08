@@ -17,6 +17,8 @@ import { requireEnvironmentConnection } from "../environments/runtime";
 const GIT_BRANCHES_STALE_TIME_MS = 15_000;
 const GIT_BRANCHES_REFETCH_INTERVAL_MS = 60_000;
 const GIT_BRANCHES_PAGE_SIZE = 100;
+const BRANCH_PROTECTION_STALE_TIME_MS = 60_000;
+const BRANCH_PROTECTION_REFETCH_INTERVAL_MS = 5 * 60_000;
 
 export const gitQueryKeys = {
   all: ["git"] as const,
@@ -24,6 +26,8 @@ export const gitQueryKeys = {
     ["git", "refs", environmentId ?? null, cwd] as const,
   branchSearch: (environmentId: EnvironmentId | null, cwd: string | null, query: string) =>
     ["git", "refs", environmentId ?? null, cwd, "search", query] as const,
+  branchProtection: (environmentId: EnvironmentId | null, cwd: string | null) =>
+    ["git", "branch-protection", environmentId ?? null, cwd] as const,
 };
 
 export const gitMutationKeys = {
@@ -97,6 +101,26 @@ export function gitBranchSearchInfiniteQueryOptions(input: {
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
     refetchInterval: GIT_BRANCHES_REFETCH_INTERVAL_MS,
+  });
+}
+
+export function gitBranchProtectionQueryOptions(input: {
+  environmentId: EnvironmentId | null;
+  cwd: string | null;
+}) {
+  return queryOptions({
+    queryKey: gitQueryKeys.branchProtection(input.environmentId, input.cwd),
+    queryFn: async () => {
+      if (!input.cwd) throw new Error("Branch protection is unavailable.");
+      if (!input.environmentId) throw new Error("Branch protection is unavailable.");
+      const api = ensureEnvironmentApi(input.environmentId);
+      return api.vcs.branchProtection({ cwd: input.cwd });
+    },
+    enabled: input.cwd !== null && input.environmentId !== null,
+    staleTime: BRANCH_PROTECTION_STALE_TIME_MS,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: true,
+    refetchInterval: BRANCH_PROTECTION_REFETCH_INTERVAL_MS,
   });
 }
 
