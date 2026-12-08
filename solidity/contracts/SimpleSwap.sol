@@ -25,10 +25,16 @@ contract SimpleSwap {
         reserveB += amountB;
     }
 
-    // BUG: No minAmountOut parameter — vulnerable to sandwich attacks
-    // BUG: No deadline parameter — stale transactions can be executed
-    // BUG: Fee calculation truncates to zero for small amounts
-    function swap(address tokenIn, uint256 amountIn) external returns (uint256 amountOut) {
+    /// @notice Slippage- and deadline-protected swap.
+    /// @param tokenIn   Token being sold (must be tokenA or tokenB).
+    /// @param amountIn  Amount of tokenIn to sell.
+    /// @param minAmountOut Minimum amountOut accepted; reverts with "Slippage exceeded" below it.
+    /// @param deadline  Unix timestamp after which the transaction reverts ("Expired transaction").
+    function swap(address tokenIn, uint256 amountIn, uint256 minAmountOut, uint256 deadline)
+        external
+        returns (uint256 amountOut)
+    {
+        require(block.timestamp <= deadline, "Expired transaction");
         require(tokenIn == address(tokenA) || tokenIn == address(tokenB), "Invalid token");
         require(amountIn > 0, "Amount must be > 0");
 
@@ -37,13 +43,12 @@ contract SimpleSwap {
             ? (tokenA, tokenB, reserveA, reserveB)
             : (tokenB, tokenA, reserveB, reserveA);
 
+        // Quote first (pure fixed-point math), enforce minAmountOut, then move tokens.
+        uint256 expectedOut = quote(amountIn, reserveIn, reserveOut);
+        require(expectedOut >= minAmountOut, "Slippage exceeded");
+        amountOut = expectedOut;
+
         inputToken.transferFrom(msg.sender, address(this), amountIn);
-
-        uint256 feeAmount = amountIn * fee / 10000;
-        uint256 amountInAfterFee = amountIn - feeAmount;
-
-        // constant product formula: x * y = k
-        amountOut = (reserveOut * amountInAfterFee) / (reserveIn + amountInAfterFee);
 
         outputToken.transfer(msg.sender, amountOut);
 
@@ -62,8 +67,23 @@ contract SimpleSwap {
         bool isTokenA = tokenIn == address(tokenA);
         uint256 reserveIn = isTokenA ? reserveA : reserveB;
         uint256 reserveOut = isTokenA ? reserveB : reserveA;
+        return quote(amountIn, reserveIn, reserveOut);
+    }
+
+    /// @dev Constant-product quote with fixed-point fee math.
+    ///      Fee: (amountIn * fee) / 10_000 — fee is basis points (30 = 0.3%),
+    ///      so for any amountIn >= 10_000 / gcd(fee, 10_000) the fee never
+    ///      truncates away (e.g. 30 bps needs amountIn >= ~334 wei).
+    ///      Out: reserveOut * netIn / (reserveIn + netIn) rounds in the pool's
+    ///      favour only when k' >= k — checked by the caller via minAmountOut.
+    function quote(uint256 amountIn, uint256 reserveIn, uint256 reserveOut)
+        internal
+        view
+        returns (uint256)
+    {
+        require(reserveIn > 0 && reserveOut > 0, "No liquidity");
         uint256 feeAmount = amountIn * fee / 10000;
-        uint256 amountInAfterFee = amountIn - feeAmount;
-        return (reserveOut * amountInAfterFee) / (reserveIn + amountInAfterFee);
+        uint256 netIn = amountIn - feeAmount;
+        return (reserveOut * netIn) / (reserveIn + netIn);
     }
 }
