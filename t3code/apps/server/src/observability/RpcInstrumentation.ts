@@ -9,6 +9,7 @@ import * as Stream from "effect/Stream";
 
 import { outcomeFromExit } from "./Attributes.ts";
 import { metricAttributes, rpcRequestDuration, rpcRequestsTotal, withMetrics } from "./Metrics.ts";
+import { MetricsAggregator } from "./MetricsAggregator.ts";
 
 const RPC_SPAN_PREFIX = "ws.rpc";
 const DEFAULT_RPC_SPAN_ATTRIBUTES = {
@@ -84,6 +85,48 @@ const recordRpcStreamMetrics = <E>(
       ),
       1,
     );
+    yield* recordRpcWindow(method, Number(Duration.nanos(elapsedNanos)) / 1e6, exit, startedAt);
+  });
+
+/**
+ * Records one RPC observation into the sliding-window aggregator when it is
+ * available. The aggregator is optional so existing layers and tests keep
+ * working without it.
+ */
+const recordRpcWindow = (
+  method: string,
+  durationMillis: number,
+  exit: Exit.Exit<unknown, unknown>,
+  recordedAtMillis: bigint,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const aggregator = yield* Effect.serviceOption(MetricsAggregator);
+    if (aggregator._tag === "None") {
+      return;
+    }
+    const outcome = outcomeFromExit(exit);
+    yield* aggregator.value.observe({
+      method,
+      durationMillis,
+      outcome,
+      recordedAtMillis: Number(recordedAtMillis / 1_000_000n),
+    });
+  });
+
+const observeRpcEffectWithWindow = <A, E, R>(
+  method: string,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  Effect.gen(function* () {
+    const startedAt = yield* Clock.currentTimeNanos;
+    const exit = yield* Effect.exit(effect);
+    const endedAt = yield* Clock.currentTimeNanos;
+    const elapsedNanos = endedAt > startedAt ? endedAt - startedAt : 0n;
+    yield* recordRpcWindow(method, Number(Duration.nanos(elapsedNanos)) / 1e6, exit, startedAt);
+    if (Exit.isFailure(exit)) {
+      return yield* Effect.failCause(exit.cause);
+    }
+    return exit.value;
   });
 
 export const observeRpcEffect = <A, E, R>(
@@ -101,7 +144,11 @@ export const observeRpcEffect = <A, E, R>(
     }),
   );
 
-  return withRpcEffectTracing(method, instrumented, traceAttributes);
+  return withRpcEffectTracing(
+    method,
+    observeRpcEffectWithWindow(method, instrumented),
+    traceAttributes,
+  );
 };
 
 export const observeRpcStream = <A, E, R>(

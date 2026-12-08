@@ -1,0 +1,5 @@
+{
+  "tool_name": "Zachariahss",
+  "boot_context": "T3 Code bounty hunt session on UnsafeLabs/Bounty-Hunters: t3code monorepo (bun + vitest + Effect 4.0.0-beta.59). AGENTS.md requires bun fmt, bun lint, bun typecheck green and 'bun run test' (vitest) instead of 'bun test'. PR title prefix 'Zachariahss [ T3 Code ]'. Provenance files with tool_name + boot_context + ISO 8601 timestamp.",
+  "timestamp": "2026-12-08T07:42:00-06:00"
+}
