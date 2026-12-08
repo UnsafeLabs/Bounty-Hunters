@@ -33,7 +33,19 @@ const setup = Layer.effectDiscard(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`PRAGMA journal_mode = WAL;`;
+    yield* sql`PRAGMA busy_timeout = 5000;`;
+    yield* sql`PRAGMA synchronous = NORMAL;`;
     yield* sql`PRAGMA foreign_keys = ON;`;
+    const journalModes = yield* sql`PRAGMA journal_mode`.values;
+    const journalMode = String(journalModes[0]?.[0] ?? "");
+    if (journalMode.toLowerCase() !== "wal") {
+      yield* Effect.logWarning(
+        "SQLite journal_mode is not WAL; writes will not benefit from WAL mode",
+        {
+          journalMode,
+        },
+      );
+    }
     yield* runMigrations();
   }),
 );
