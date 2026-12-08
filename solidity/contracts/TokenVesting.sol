@@ -17,6 +17,7 @@ contract TokenVesting {
 
     event TokensClaimed(address indexed beneficiary, uint256 amount);
     event VestingRevoked(address indexed beneficiary, uint256 unvested);
+    event Revoked(address indexed beneficiary, uint256 unvested, uint256 vestedNow);
 
     constructor(
         address _token,
@@ -35,14 +36,27 @@ contract TokenVesting {
         duration = _vestingDuration;
     }
 
-    // BUG: Overflow risk for large allocations — totalAllocation * elapsed can exceed uint256
+    /// @notice Vested amount at time t, computed as
+    ///         `(totalAllocation * elapsed) / duration` with an intermediate
+    ///         overflow check: the multiplication is allowed in unchecked
+    ///         context and explicitly reverts unless it fits uint256, so a
+    ///         1B-token allocation (18 decimals) over a long duration cannot
+    ///         silently wrap. Division stays last, so no precision is lost
+    ///         versus the divide-then-multiply alternative — the only residual
+    ///         truncation is `elapsed % duration` scale (< 1 token unit for
+    ///         allocations up to ~2^128) and `vestedAmount` saturates exactly
+    ///         at `totalAllocation` at the end of the period.
     function vestedAmount() public view returns (uint256) {
         if (block.timestamp < cliff) return 0;
         if (block.timestamp >= start + duration) return totalAllocation;
 
         uint256 elapsed = block.timestamp - start;
-        // This multiplication can overflow for large totalAllocation values
-        return totalAllocation * elapsed / duration;
+        uint256 product;
+        unchecked {
+            product = totalAllocation * elapsed;
+            require(elapsed == 0 || product / elapsed == totalAllocation, "Overflow");
+        }
+        return product / duration;
     }
 
     function claimable() public view returns (uint256) {
@@ -58,21 +72,23 @@ contract TokenVesting {
         emit TokensClaimed(beneficiary, amount);
     }
 
-    // BUG: Incorrect unvested calculation during cliff period
+    /// @notice Revoke the vesting grant.
+    ///         Sends the beneficiary everything vested so far (catching up
+    ///         anything unclaimed) and the owner `totalAllocation - vested`,
+    ///         i.e. only the truly unvested remainder — during the cliff that
+    ///         is the full `totalAllocation`.
     function revoke() external {
         require(msg.sender == owner, "Not owner");
         require(!revoked, "Already revoked");
         revoked = true;
 
         uint256 vested = vestedAmount();
-        // BUG: Should be totalAllocation - claimed, not totalAllocation - vested
-        // during cliff, vested is 0 but user may have claimed nothing
-        uint256 unvested = totalAllocation - vested;
+        uint256 unvested = totalAllocation - vested; // vested <= totalAllocation always
 
-        if (vested > claimed) {
-            token.transfer(beneficiary, vested - claimed);
-        }
+        if (vested > claimed) token.transfer(beneficiary, vested - claimed);
+        claimed += vested;
         token.transfer(owner, unvested);
         emit VestingRevoked(beneficiary, unvested);
+        emit Revoked(beneficiary, unvested, vested);
     }
 }
