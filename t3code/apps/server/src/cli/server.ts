@@ -1,9 +1,24 @@
 import * as Effect from "effect/Effect";
+import * as Console from "effect/Console";
 import { Command, GlobalFlag } from "effect/unstable/cli";
 
 import { ServerConfig, type StartupPresentation } from "../config.ts";
+import { EnvValidationError, formatValidationReport, validateServerEnv } from "../envValidation.ts";
 import { runServer } from "../server.ts";
 import { type CliServerFlags, resolveServerConfig, sharedServerCommandFlags } from "./config.ts";
+
+// Startup validation runs before any database connection or network listener
+// is created: `runServer` is `Layer.launch`, and its layers build after this
+// effect completes. Failures print the problem table to stderr and exit 1.
+const validateStartupEnv = Effect.suspend(() => {
+  const rows = validateServerEnv(process.env as Readonly<Record<string, string>>);
+  const problems = rows.filter((row) => row.status === "invalid" || row.status === "missing");
+  if (problems.length === 0) {
+    return Effect.void;
+  }
+  const report = formatValidationReport(rows);
+  return Console.error(report).pipe(Effect.as(new EnvValidationError({ message: report })));
+});
 
 export const runServerCommand = (
   flags: CliServerFlags,
@@ -15,6 +30,7 @@ export const runServerCommand = (
   Effect.gen(function* () {
     const logLevel = yield* GlobalFlag.LogLevel;
     const config = yield* resolveServerConfig(flags, logLevel, options);
+    yield* validateStartupEnv;
     return yield* runServer.pipe(Effect.provideService(ServerConfig, config));
   });
 
