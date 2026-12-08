@@ -51,6 +51,15 @@ export function sourceControlRefFromInput(input: {
 
 export interface SourceControlProviderShape {
   readonly kind: SourceControlProviderKind;
+  /**
+   * Branch protection rules for the repository. Optional so providers can
+   * opt in incrementally (GitHub and GitLab today).
+   */
+  readonly getBranchProtection?: (input: {
+    readonly cwd: string;
+    readonly context?: SourceControlProviderContext;
+    readonly repository: string;
+  }) => Effect.Effect<ReadonlyArray<ProviderBranchProtectionRule>, SourceControlProviderError>;
   readonly listChangeRequests: (input: {
     readonly cwd: string;
     readonly context?: SourceControlProviderContext;
@@ -94,6 +103,15 @@ export interface SourceControlProviderShape {
     readonly reference: string;
     readonly force?: boolean;
   }) => Effect.Effect<void, SourceControlProviderError>;
+}
+
+export interface ProviderBranchProtectionRule {
+  readonly pattern: string;
+  readonly isProtected: boolean;
+  readonly requiresPullRequestReview: boolean;
+  readonly requiredReviewCount: number;
+  readonly requiredStatusChecks: ReadonlyArray<string>;
+  readonly allowForcePush: boolean;
 }
 
 export class SourceControlProvider extends Context.Service<

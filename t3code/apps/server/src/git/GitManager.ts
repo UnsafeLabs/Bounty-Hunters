@@ -30,6 +30,11 @@ import {
   VcsStatusResult,
   ModelSelection,
 } from "@t3tools/contracts";
+import type {
+  VcsBranchProtection,
+  VcsBranchProtectionInput,
+  VcsBranchProtectionResult,
+} from "@t3tools/contracts";
 import {
   detectSourceControlProviderFromGitRemoteUrl,
   mergeGitStatusParts,
@@ -48,6 +53,7 @@ import { ProjectSetupScriptRunner } from "../project/Services/ProjectSetupScript
 import { extractBranchNameFromRemoteRef } from "./remoteRefs.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import type { GitManagerServiceError } from "@t3tools/contracts";
+import type { ProviderBranchProtectionRule } from "../sourceControl/SourceControlProvider.ts";
 import { GitVcsDriver, type GitStatusDetails } from "../vcs/GitVcsDriver.ts";
 import { SourceControlProviderRegistry } from "../sourceControl/SourceControlProviderRegistry.ts";
 import type { ChangeRequest } from "@t3tools/contracts";
@@ -84,6 +90,9 @@ export interface GitManagerShape {
     input: GitRunStackedActionInput,
     options?: GitRunStackedActionOptions,
   ) => Effect.Effect<GitRunStackedActionResult, GitManagerServiceError>;
+  readonly branchProtection: (
+    input: VcsBranchProtectionInput,
+  ) => Effect.Effect<VcsBranchProtectionResult, GitManagerServiceError>;
 }
 
 export class GitManager extends Context.Service<GitManager, GitManagerShape>()(
@@ -96,6 +105,8 @@ const SHORT_SHA_LENGTH = 7;
 const TOAST_DESCRIPTION_MAX = 72;
 const STATUS_RESULT_CACHE_TTL = Duration.seconds(1);
 const STATUS_RESULT_CACHE_CAPACITY = 2_048;
+const BRANCH_PROTECTION_CACHE_TTL = Duration.minutes(5);
+const BRANCH_PROTECTION_CACHE_CAPACITY = 2_048;
 type StripProgressContext<T> = T extends any ? Omit<T, "actionId" | "cwd" | "action"> : never;
 type GitActionProgressPayload = StripProgressContext<GitActionProgressEvent>;
 type GitActionProgressEmitter = (event: GitActionProgressPayload) => Effect.Effect<void, never>;
@@ -779,6 +790,72 @@ export const makeGitManager = Effect.fn("makeGitManager")(function* () {
   const invalidateRemoteStatusResultCache = (cwd: string) =>
     normalizeStatusCacheKey(cwd).pipe(
       Effect.flatMap((cacheKey) => Cache.invalidate(remoteStatusResultCache, cacheKey)),
+    );
+
+  const readBranchProtection = Effect.fn("readBranchProtection")(function* (cwd: string) {
+    const details = yield* gitCore.statusDetailsLocal(cwd).pipe(
+      Effect.catchIf(isNotGitRepositoryError, () => Effect.succeed(nonRepositoryStatusDetails)),
+    );
+    const emptyResult = {
+      isRepo: details.isRepo,
+      branch: details.branch,
+      protectedBranches: [],
+    } satisfies VcsBranchProtectionResult;
+    if (!details.isRepo || details.branch === null) {
+      return emptyResult;
+    }
+
+    const branch = details.branch;
+    const rules: ReadonlyArray<ProviderBranchProtectionRule> = yield* sourceControlProvider(
+      cwd,
+    ).pipe(
+      Effect.flatMap((provider) => {
+        if (!provider.getBranchProtection) {
+          return Effect.succeed([]);
+        }
+        return readConfigValueNullable(cwd, "remote.origin.url").pipe(
+          Effect.flatMap((remoteUrl) =>
+            remoteUrl
+              ? provider
+                  .getBranchProtection!({
+                    cwd,
+                    repository:
+                      parseGitHubRepositoryNameWithOwnerFromRemoteUrl(remoteUrl) ?? remoteUrl,
+                  })
+                  .pipe(Effect.catch(() => Effect.succeed([])))
+              : Effect.succeed([]),
+          ),
+        );
+      }),
+    );
+
+    return {
+      isRepo: true,
+      branch,
+      protectedBranches: rules.map(
+        (rule): { pattern: string; protection: VcsBranchProtection } => ({
+          pattern: rule.pattern,
+          protection: {
+            isProtected: rule.isProtected,
+            requiresPullRequestReview: rule.requiresPullRequestReview,
+            requiredReviewCount: rule.requiredReviewCount,
+            requiredStatusChecks: [...rule.requiredStatusChecks],
+            allowForcePush: rule.allowForcePush,
+          },
+        }),
+      ),
+    } satisfies VcsBranchProtectionResult;
+  });
+
+  const branchProtectionResultCache = yield* Cache.makeWith(readBranchProtection, {
+    capacity: BRANCH_PROTECTION_CACHE_CAPACITY,
+    timeToLive: (exit) =>
+      Exit.isSuccess(exit) ? BRANCH_PROTECTION_CACHE_TTL : Duration.zero,
+  });
+
+  const branchProtection: GitManagerShape["branchProtection"] = (input) =>
+    canonicalizeExistingPath(input.cwd).pipe(
+      Effect.flatMap((cacheKey) => Cache.get(branchProtectionResultCache, cacheKey)),
     );
 
   const readConfigValueNullable = (cwd: string, key: string) =>
@@ -1778,6 +1855,7 @@ export const makeGitManager = Effect.fn("makeGitManager")(function* () {
     resolvePullRequest,
     preparePullRequestThread,
     runStackedAction,
+    branchProtection,
   } satisfies GitManagerShape;
 });
 

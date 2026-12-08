@@ -12,6 +12,7 @@ import { TrimmedNonEmptyString, type SourceControlRepositoryVisibility } from "@
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as GitLabMergeRequests from "./gitLabMergeRequests.ts";
 import type * as SourceControlProvider from "./SourceControlProvider.ts";
+import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
@@ -42,6 +43,15 @@ export interface GitLabRepositoryCloneUrls {
   readonly nameWithOwner: string;
   readonly url: string;
   readonly sshUrl: string;
+}
+
+export interface GitLabBranchProtectionRule {
+  readonly pattern: string;
+  readonly isProtected: boolean;
+  readonly requiresPullRequestReview: boolean;
+  readonly requiredReviewCount: number;
+  readonly requiredStatusChecks: ReadonlyArray<string>;
+  readonly allowForcePush: boolean;
 }
 
 export interface GitLabCliShape {
@@ -88,6 +98,10 @@ export interface GitLabCliShape {
   readonly getDefaultBranch: (input: {
     readonly cwd: string;
   }) => Effect.Effect<string | null, GitLabCliError>;
+
+  readonly getBranchProtection: (input: {
+    readonly cwd: string;
+  }) => Effect.Effect<ReadonlyArray<GitLabBranchProtectionRule>, GitLabCliError>;
 
   readonly checkoutMergeRequest: (input: {
     readonly cwd: string;
@@ -173,6 +187,67 @@ const RawGitLabDefaultBranchSchema = Schema.Struct({
 const RawGitLabNamespaceSchema = Schema.Struct({
   id: Schema.Number,
 });
+
+const RawGitLabProtectedBranchSchema = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  push_access_levels: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        access_level: Schema.optional(Schema.Number),
+      }),
+    ),
+  ),
+  merge_access_levels: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        access_level: Schema.optional(Schema.Number),
+      }),
+    ),
+  ),
+  allow_force_push: Schema.optional(Schema.Boolean),
+});
+
+const RawGitLabApprovalRulesSchema = Schema.Struct({
+  approved_rules: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        approvals_required: Schema.optional(Schema.Number),
+      }),
+    ),
+  ),
+});
+
+const decodeGitLabProtectedBranches = decodeJsonResult(Schema.Array(RawGitLabProtectedBranchSchema));
+const decodeGitLabApprovalRules = decodeJsonResult(RawGitLabApprovalRulesSchema);
+
+const GITLAB_MAX_ROLE_ACCESS_LEVEL = 40;
+
+function normalizeGitLabProtectedBranches(
+  branches: ReadonlyArray<Schema.Schema.Type<typeof RawGitLabProtectedBranchSchema>>,
+  approvalRules: Schema.Schema.Type<typeof RawGitLabApprovalRulesSchema> | null,
+): ReadonlyArray<GitLabBranchProtectionRule> {
+  const approvalsRequired =
+    approvalRules?.approved_rules?.reduce(
+      (total, rule) => total + (rule.approvals_required ?? 0),
+      0,
+    ) ?? 0;
+
+  return branches.map((branch) => {
+    const mergeLevels = branch.merge_access_levels ?? [];
+    const requiresReview =
+      approvalsRequired > 0 ||
+      mergeLevels.some((level) => (level.access_level ?? 0) <= GITLAB_MAX_ROLE_ACCESS_LEVEL);
+
+    return {
+      pattern: branch.name,
+      isProtected: true,
+      requiresPullRequestReview: requiresReview,
+      requiredReviewCount: approvalsRequired,
+      requiredStatusChecks: [],
+      allowForcePush: branch.allow_force_push === true,
+    } satisfies GitLabBranchProtectionRule;
+  });
+}
 
 function normalizeRepositoryCloneUrls(
   raw: Schema.Schema.Type<typeof RawGitLabRepositoryCloneUrlsSchema>,
@@ -443,6 +518,39 @@ export const make = Effect.fn("makeGitLabCli")(function* () {
         cwd: input.cwd,
         args: ["mr", "checkout", input.reference],
       }).pipe(Effect.asVoid),
+    getBranchProtection: (input) =>
+      execute({
+        cwd: input.cwd,
+        args: ["api", "projects/:fullpath/protected_branches"],
+      }).pipe(
+        Effect.flatMap((result) => {
+          const decoded = decodeGitLabProtectedBranches(result.stdout);
+          if (Result.isSuccess(decoded)) {
+            return Effect.succeed(decoded.success);
+          }
+          return Effect.fail(
+            new GitLabCliError({
+              operation: "getBranchProtection",
+              detail: `GitLab CLI returned invalid protected branches JSON: ${GitLabMergeRequests.formatGitLabJsonDecodeError(decoded.failure)}`,
+              cause: decoded.failure,
+            }),
+          );
+        }),
+        Effect.flatMap((branches) =>
+          execute({
+            cwd: input.cwd,
+            args: ["api", "projects/:fullpath/approval_rules"],
+          }).pipe(
+            Effect.map((result) => {
+              const decoded = decodeGitLabApprovalRules(result.stdout);
+              return Result.isSuccess(decoded) ? decoded.success : null;
+            }),
+            Effect.map((approvalRules) =>
+              normalizeGitLabProtectedBranches(branches, approvalRules),
+            ),
+          ),
+        ),
+      ),
   });
 });
 

@@ -1,4 +1,5 @@
 import * as Context from "effect/Context";
+import * as Exit from "effect/Exit";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Result from "effect/Result";
@@ -13,6 +14,7 @@ import {
 
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as GitHubPullRequests from "./gitHubPullRequests.ts";
+import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
@@ -42,6 +44,15 @@ export interface GitHubRepositoryCloneUrls {
   readonly nameWithOwner: string;
   readonly url: string;
   readonly sshUrl: string;
+}
+
+export interface GitHubBranchProtectionRule {
+  readonly pattern: string;
+  readonly isProtected: boolean;
+  readonly requiresPullRequestReview: boolean;
+  readonly requiredReviewCount: number;
+  readonly requiredStatusChecks: ReadonlyArray<string>;
+  readonly allowForcePush: boolean;
 }
 
 export interface GitHubCliShape {
@@ -81,15 +92,19 @@ export interface GitHubCliShape {
     readonly bodyFile: string;
   }) => Effect.Effect<void, GitHubCliError>;
 
-  readonly getDefaultBranch: (input: {
-    readonly cwd: string;
-  }) => Effect.Effect<string | null, GitHubCliError>;
-
   readonly checkoutPullRequest: (input: {
     readonly cwd: string;
     readonly reference: string;
     readonly force?: boolean;
   }) => Effect.Effect<void, GitHubCliError>;
+
+  readonly getDefaultBranch: (input: {
+    readonly cwd: string;
+  }) => Effect.Effect<string | null, GitHubCliError>;
+
+  readonly getBranchProtection: (input: {
+    readonly cwd: string;
+  }) => Effect.Effect<ReadonlyArray<GitHubBranchProtectionRule>, GitHubCliError>;
 }
 
 export class GitHubCli extends Context.Service<GitHubCli, GitHubCliShape>()(
@@ -369,7 +384,93 @@ export const make = Effect.fn("makeGitHubCli")(function* () {
         cwd: input.cwd,
         args: ["pr", "checkout", input.reference, ...(input.force ? ["--force"] : [])],
       }).pipe(Effect.asVoid),
+    getBranchProtection: (input) =>
+      execute({
+        cwd: input.cwd,
+        args: [
+          "api",
+          "--paginate",
+          "repos/{owner}/{repo}/branches/protection",
+        ],
+      }).pipe(
+        Effect.flatMap((result) =>
+          Effect.sync(() =>
+            decodeGitHubBranchProtectionJson(result.stdout),
+          ).pipe(
+            Effect.flatMap((decoded) => {
+              if (!Result.isSuccess(decoded)) {
+                return Effect.fail(
+                  new GitHubCliError({
+                    operation: "getBranchProtection",
+                    detail: `GitHub CLI returned invalid branch protection JSON: ${GitHubPullRequests.formatGitHubJsonDecodeError(decoded.failure)}`,
+                    cause: decoded.failure,
+                  }),
+                );
+              }
+
+              return Effect.succeed(normalizeBranchProtectionRules(decoded.success));
+            }),
+          ),
+        ),
+        Effect.mapError((error) => normalizeGitHubCliError("execute", error)),
+      ),
   });
 });
+
+const RawGitHubBranchProtectionPayloadSchema = Schema.Struct({
+  pattern: TrimmedNonEmptyString,
+  protection: Schema.optional(Schema.NullOr(Schema.Struct({}))),
+  requiredPullRequestReviews: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        required: Schema.optional(Schema.Boolean),
+        requiredApprovingReviewCount: Schema.optional(Schema.NullOr(Schema.Int)),
+      }),
+    ),
+  ),
+  requiredStatusChecks: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        contexts: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+      }),
+    ),
+  ),
+});
+
+const decodeGitHubBranchProtectionJson = decodeJsonResult(
+  Schema.Array(Schema.Unknown),
+);
+const decodeGitHubBranchProtectionEntry =
+  Schema.decodeUnknownExit(RawGitHubBranchProtectionPayloadSchema);
+
+function normalizeBranchProtectionRules(
+  entries: ReadonlyArray<unknown>,
+): ReadonlyArray<GitHubBranchProtectionRule> {
+  const rules: GitHubBranchProtectionRule[] = [];
+  for (const entry of entries) {
+    const decodedEntry = decodeGitHubBranchProtectionEntry(entry);
+    if (Exit.isFailure(decodedEntry)) {
+      continue;
+    }
+    rules.push(normalizeGitHubBranchProtectionRule(decodedEntry.value));
+  }
+  return rules;
+}
+
+function normalizeGitHubBranchProtectionRule(
+  raw: Schema.Schema.Type<typeof RawGitHubBranchProtectionPayloadSchema>,
+): GitHubBranchProtectionRule {
+  const reviews = raw.requiredPullRequestReviews ?? null;
+  const statusChecks = raw.requiredStatusChecks?.contexts ?? [];
+
+  return {
+    pattern: raw.pattern,
+    isProtected: true,
+    requiresPullRequestReview: reviews?.required === true,
+    requiredReviewCount: reviews?.requiredApprovingReviewCount ?? 0,
+    requiredStatusChecks: statusChecks,
+    allowForcePush: true,
+  };
+}
 
 export const layer = Layer.effect(GitHubCli, make());

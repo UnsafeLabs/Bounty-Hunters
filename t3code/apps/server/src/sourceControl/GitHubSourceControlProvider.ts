@@ -195,6 +195,10 @@ export const make = Effect.fn("makeGitHubSourceControlProvider")(function* () {
       github
         .checkoutPullRequest(input)
         .pipe(Effect.mapError((error) => providerError("checkoutChangeRequest", error))),
+    getBranchProtection: (input) =>
+      github
+        .getBranchProtection({ cwd: input.cwd })
+        .pipe(Effect.mapError((error) => providerError("getBranchProtection", error))),
   });
 });
 

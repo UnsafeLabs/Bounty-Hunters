@@ -61,6 +61,12 @@ interface FakeGhScenario {
   };
   repositoryCloneUrls?: Record<string, { url: string; sshUrl: string }>;
   failWith?: GitHubCliError;
+  branchProtectionRules?: ReadonlyArray<{
+    pattern: string;
+    requiresPullRequestReview: boolean;
+    requiredReviewCount?: number;
+    requiredStatusChecks?: ReadonlyArray<string>;
+  }>;
 }
 
 function fakeGhOutput(stdout: string): VcsProcess.VcsProcessOutput {
@@ -610,6 +616,22 @@ function createGitHubCliWithFakeGh(scenario: FakeGhScenario = {}): {
           cwd: input.cwd,
           args: ["pr", "checkout", input.reference, ...(input.force ? ["--force"] : [])],
         }).pipe(Effect.asVoid),
+      getBranchProtection: (input) =>
+        execute({
+          cwd: input.cwd,
+          args: ["api", "--paginate", "repos/{owner}/{repo}/branches/protection"],
+        }).pipe(
+          Effect.map((result) =>
+            (scenario.branchProtectionRules ?? []).map((rule) => ({
+              pattern: rule.pattern,
+              isProtected: true,
+              requiresPullRequestReview: rule.requiresPullRequestReview,
+              requiredReviewCount: rule.requiredReviewCount ?? 0,
+              requiredStatusChecks: rule.requiredStatusChecks ?? [],
+              allowForcePush: true,
+            })),
+          ),
+        ),
     },
     ghCalls,
   };
