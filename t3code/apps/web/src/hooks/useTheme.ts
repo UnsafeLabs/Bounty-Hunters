@@ -4,6 +4,7 @@ type Theme = "light" | "dark" | "system";
 type ThemeSnapshot = {
   theme: Theme;
   systemDark: boolean;
+  resolvedTheme: "light" | "dark";
 };
 
 const STORAGE_KEY = "t3code:theme";
@@ -11,6 +12,7 @@ const MEDIA_QUERY = "(prefers-color-scheme: dark)";
 const DEFAULT_THEME_SNAPSHOT: ThemeSnapshot = {
   theme: "system",
   systemDark: false,
+  resolvedTheme: "light",
 };
 const THEME_COLOR_META_NAME = "theme-color";
 const DYNAMIC_THEME_COLOR_SELECTOR = `meta[name="${THEME_COLOR_META_NAME}"][data-dynamic-theme-color="true"]`;
@@ -18,6 +20,7 @@ const DYNAMIC_THEME_COLOR_SELECTOR = `meta[name="${THEME_COLOR_META_NAME}"][data
 let listeners: Array<() => void> = [];
 let lastSnapshot: ThemeSnapshot | null = null;
 let lastDesktopTheme: Theme | null = null;
+let systemDarkOverride: boolean | null = null;
 
 function emitChange() {
   for (const listener of listeners) listener();
@@ -28,6 +31,9 @@ function hasThemeStorage() {
 }
 
 function getSystemDark() {
+  if (systemDarkOverride !== null) {
+    return systemDarkOverride;
+  }
   return typeof window !== "undefined" && window.matchMedia(MEDIA_QUERY).matches;
 }
 
@@ -121,6 +127,10 @@ function syncDesktopTheme(theme: Theme) {
   });
 }
 
+function resolveTheme(theme: Theme, systemDark: boolean): "light" | "dark" {
+  return theme === "system" ? (systemDark ? "dark" : "light") : theme;
+}
+
 // Apply immediately on module load to prevent flash
 if (typeof document !== "undefined" && hasThemeStorage()) {
   applyTheme(getStored());
@@ -131,11 +141,20 @@ function getSnapshot(): ThemeSnapshot {
   const theme = getStored();
   const systemDark = theme === "system" ? getSystemDark() : false;
 
-  if (lastSnapshot && lastSnapshot.theme === theme && lastSnapshot.systemDark === systemDark) {
+  if (
+    lastSnapshot &&
+    lastSnapshot.theme === theme &&
+    lastSnapshot.systemDark === systemDark &&
+    lastSnapshot.resolvedTheme === resolveTheme(theme, systemDark)
+  ) {
     return lastSnapshot;
   }
 
-  lastSnapshot = { theme, systemDark };
+  lastSnapshot = {
+    theme,
+    systemDark,
+    resolvedTheme: resolveTheme(theme, systemDark),
+  };
   return lastSnapshot;
 }
 
@@ -164,10 +183,35 @@ function subscribe(listener: () => void): () => void {
   };
   window.addEventListener("storage", handleStorage);
 
+  // Receive theme updates pushed by the desktop main process (nativeTheme
+  // updates, e.g. OS light/dark switching while the app is in "system" mode).
+  let unsubscribeThemeChanged: (() => void) | null = null;
+  const bridge = window.desktopBridge;
+  if (bridge?.onThemeChanged) {
+    unsubscribeThemeChanged = bridge.onThemeChanged((event) => {
+      if (event.theme === "system") {
+        systemDarkOverride = event.shouldUseDarkColors;
+      }
+      if (getStored() === "system") {
+        applyTheme("system", true);
+      }
+      emitChange();
+    });
+
+    void bridge.getTheme?.().then((storedTheme) => {
+      if (storedTheme !== getStored()) {
+        localStorage.setItem(STORAGE_KEY, storedTheme);
+        applyTheme(storedTheme, true);
+        emitChange();
+      }
+    });
+  }
+
   return () => {
     listeners = listeners.filter((l) => l !== listener);
     mq.removeEventListener("change", handleChange);
     window.removeEventListener("storage", handleStorage);
+    unsubscribeThemeChanged?.();
   };
 }
 
@@ -175,11 +219,11 @@ export function useTheme() {
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
   const theme = snapshot.theme;
 
-  const resolvedTheme: "light" | "dark" =
-    theme === "system" ? (snapshot.systemDark ? "dark" : "light") : theme;
+  const resolvedTheme: "light" | "dark" = snapshot.resolvedTheme;
 
   const setTheme = useCallback((next: Theme) => {
     if (!hasThemeStorage()) return;
+    systemDarkOverride = null;
     localStorage.setItem(STORAGE_KEY, next);
     applyTheme(next, true);
     emitChange();

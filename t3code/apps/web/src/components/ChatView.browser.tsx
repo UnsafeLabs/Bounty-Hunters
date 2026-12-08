@@ -5147,6 +5147,8 @@ describe("ChatView timeline estimator parity (full app)", () => {
       window.desktopBridge = {
         pickFolder,
         setTheme: vi.fn().mockResolvedValue(undefined),
+        getTheme: vi.fn().mockResolvedValue("system"),
+        onThemeChanged: () => () => {},
       } as unknown as NonNullable<typeof window.desktopBridge>;
 
       await page.getByTestId("sidebar-add-project-trigger").click();

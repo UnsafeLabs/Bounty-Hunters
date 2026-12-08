@@ -103,6 +103,16 @@ export const setTheme = makeIpcMethod({
   }),
 });
 
+export const getTheme = makeIpcMethod({
+  channel: IpcChannels.GET_THEME_CHANNEL,
+  payload: Schema.Void,
+  result: DesktopThemeSchema,
+  handler: Effect.fn("desktop.ipc.window.getTheme")(function* () {
+    const electronTheme = yield* ElectronTheme.ElectronTheme;
+    return yield* electronTheme.getStoredTheme;
+  }),
+});
+
 export const showContextMenu = makeIpcMethod({
   channel: IpcChannels.CONTEXT_MENU_CHANNEL,
   payload: ContextMenuInput,

@@ -103,7 +103,9 @@ const electronShellLayer = Layer.succeed(ElectronShell.ElectronShell, {
 
 const electronThemeLayer = Layer.succeed(ElectronTheme.ElectronTheme, {
   shouldUseDarkColors: Effect.succeed(false),
+  getStoredTheme: Effect.succeed("system"),
   setSource: () => Effect.void,
+  applyStoredTheme: Effect.void,
   onUpdated: () => Effect.void,
 } satisfies ElectronTheme.ElectronThemeShape);
 

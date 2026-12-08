@@ -36,6 +36,7 @@ import {
   confirm,
   getAppBranding,
   getLocalEnvironmentBootstrap,
+  getTheme,
   openExternal,
   pickFolder,
   setTheme,
@@ -50,6 +51,7 @@ export const installDesktopIpcHandlers = Effect.gen(function* () {
 
   yield* ipc.handle(getClientSettings);
   yield* ipc.handle(setClientSettings);
+  yield* ipc.handle(getTheme);
   yield* ipc.handle(getSavedEnvironmentRegistry);
   yield* ipc.handle(setSavedEnvironmentRegistry);
   yield* ipc.handle(getSavedEnvironmentSecret);

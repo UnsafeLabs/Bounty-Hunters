@@ -12,6 +12,8 @@ import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopObservability from "./DesktopObservability.ts";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
+import * as ElectronWindow from "../electron/ElectronWindow.ts";
+import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopState from "./DesktopState.ts";
 import * as DesktopWindow from "../window/DesktopWindow.ts";
 
@@ -52,7 +54,8 @@ export type DesktopLifecycleRuntimeServices =
   | DesktopState.DesktopState
   | DesktopWindow.DesktopWindow
   | ElectronApp.ElectronApp
-  | ElectronTheme.ElectronTheme;
+  | ElectronTheme.ElectronTheme
+  | ElectronWindow.ElectronWindow;
 
 export interface DesktopLifecycleShape {
   readonly relaunch: (
@@ -190,9 +193,23 @@ export const layer = Layer.succeed(
       const context = yield* Effect.context<DesktopLifecycleRuntimeServices>();
       const runEffect = Effect.runPromiseWith(context);
       let quitAllowed = false;
+      yield* electronTheme.applyStoredTheme.pipe(
+        Effect.withSpan("desktop.lifecycle.applyStoredTheme"),
+      );
       yield* electronTheme.onUpdated(() => {
         void runEffect(
           desktopWindow.syncAppearance.pipe(Effect.withSpan("desktop.lifecycle.themeUpdated")),
+        );
+        void runEffect(
+          Effect.gen(function* () {
+            const electronWindow = yield* ElectronWindow.ElectronWindow;
+            const themeSource = yield* electronTheme.getStoredTheme;
+            const shouldUseDarkColors = yield* electronTheme.shouldUseDarkColors;
+            yield* electronWindow.sendAll(IpcChannels.THEME_UPDATED_CHANNEL, {
+              theme: themeSource,
+              shouldUseDarkColors,
+            });
+          }).pipe(Effect.withSpan("desktop.lifecycle.themeUpdatedBroadcast")),
         );
       });
       yield* electronApp.on("before-quit", (event: Electron.Event) => {
