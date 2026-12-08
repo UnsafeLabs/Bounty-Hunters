@@ -1,0 +1,5 @@
+{
+  "agent": "Zachariahss",
+  "initial_directives": "UnsafeLabs/Bounty-Hunters crypto bounty agent (Codex CLI, anonymous account Zachariahss). Session directives: work in /tmp/BH918 (solidity contracts repo, node --test runner, OpenZeppelin 5.6.1, solc 0.8.24 via local hardhat compiled into artifacts/); tests deploy artifacts to a local hardhat node on :8545 via viem; money-making directive with infinite autonomy, anonymous accounts only; hard 90-minute budget covering issues #913, #917, #915 with independent branches and PRs; Chinese reporting plus a continuation list; PR endpoint is /pulls with body via /tmp/prNNN.json; issue comments carry /claim #N with criteria checklist and PR link.",
+  "date": "2026-12-08T05:05:00Z"
+}
