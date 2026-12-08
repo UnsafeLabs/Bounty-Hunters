@@ -11,11 +11,19 @@ import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
+import { type ServerError, ValidationError } from "./errors.ts";
 
-class BootstrapError extends Data.TaggedError("BootstrapError")<{
+export class BootstrapError extends Data.TaggedError("BootstrapError")<{
   readonly message: string;
   readonly cause?: unknown;
 }> {}
+
+/**
+ * Maps a bootstrap failure onto the centralized server error taxonomy: the
+ * bootstrap envelope is validated input, so failures are ValidationError.
+ */
+export const toServerError = (error: BootstrapError): ServerError =>
+  ValidationError({ message: error.message, cause: error.cause });
 
 export const readBootstrapEnvelope = Effect.fn("readBootstrapEnvelope")(function* <A, I>(
   schema: Schema.Codec<A, I>,

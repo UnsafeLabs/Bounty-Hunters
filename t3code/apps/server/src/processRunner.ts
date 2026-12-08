@@ -8,6 +8,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
+import { type ServerError, NetworkError, ValidationError } from "./errors.ts";
 import {
   collectUint8StreamText,
   type CollectedUint8StreamText,
@@ -77,6 +78,37 @@ export class ProcessTimeoutError extends Data.TaggedError("ProcessTimeoutError")
   readonly cwd?: string | undefined;
   readonly timeoutMs: number;
 }> {}
+
+/**
+ * Maps a process-runner failure onto the centralized server error taxonomy:
+ * spawn/stdin/read failures are NetworkError (the child process is the
+ * upstream), while output-limit and timeout failures are ValidationError.
+ */
+export const toServerError = (error: ProcessRunError): ServerError => {
+  switch (error._tag) {
+    case "ProcessSpawnError":
+    case "ProcessStdinError":
+      return NetworkError({
+        message: `Process ${error._tag}: ${[error.command, ...error.args].join(" ")}`,
+        cause: error.cause,
+      });
+    case "ProcessReadError":
+      return NetworkError({
+        message: `Process ${error._tag} on ${error.stream}`,
+        cause: error.cause,
+      });
+    case "ProcessOutputLimitError":
+      return ValidationError({
+        message: `Process output exceeded ${error.maxBytes} bytes on ${error.stream}`,
+        cause: error,
+      });
+    case "ProcessTimeoutError":
+      return ValidationError({
+        message: `Process timed out after ${error.timeoutMs}ms`,
+        cause: error,
+      });
+  }
+};
 
 export type ProcessRunError =
   | ProcessSpawnError

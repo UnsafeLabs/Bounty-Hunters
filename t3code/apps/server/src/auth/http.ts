@@ -11,17 +11,20 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/unstable/http";
 
+import { AuthError as CentralAuthError, errorToLog, type ServerError } from "../errors.ts";
 import { AuthError, ServerAuth } from "./Services/ServerAuth.ts";
 import { SessionCredentialService } from "./Services/SessionCredentialService.ts";
 import { deriveAuthClientMetadata } from "./utils.ts";
 import { browserApiCorsHeaders } from "../httpCors.ts";
 
+const toCentralAuthError = (error: AuthError): ServerError =>
+  CentralAuthError({ message: error.message, cause: error.cause });
+
 export const respondToAuthError = (error: AuthError) =>
   Effect.gen(function* () {
     if ((error.status ?? 500) >= 500) {
       yield* Effect.logError("auth route failed", {
-        message: error.message,
-        cause: error.cause,
+        entry: errorToLog(toCentralAuthError(error)),
       });
     }
     return HttpServerResponse.jsonUnsafe(
