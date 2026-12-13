@@ -134,12 +134,27 @@ export class CodexAppServerRequestError extends Schema.TaggedErrorClass<CodexApp
   }
 }
 
+export class CodexAppServerStreamTimeoutError extends Schema.TaggedErrorClass<CodexAppServerStreamTimeoutError>()(
+  "CodexAppServerStreamTimeoutError",
+  {
+    method: Schema.String,
+    warningAfterMillis: Schema.Number,
+    timeoutAfterMillis: Schema.Number,
+    silentForMillis: Schema.Number,
+  },
+) {
+  override get message() {
+    return `Codex App Server stream for ${this.method} received no chunk for ${this.silentForMillis}ms; warned after ${this.warningAfterMillis}ms and failed after ${this.timeoutAfterMillis}ms`;
+  }
+}
+
 export const CodexAppServerError = Schema.Union([
   CodexAppServerRequestError,
   CodexAppServerSpawnError,
   CodexAppServerProcessExitedError,
   CodexAppServerProtocolParseError,
   CodexAppServerTransportError,
+  CodexAppServerStreamTimeoutError,
 ]);
 
 export type CodexAppServerError = typeof CodexAppServerError.Type;

@@ -87,6 +87,27 @@ const handleMethod = (message: Record<string, unknown>) => {
       });
       return;
     }
+    case "turn/start": {
+      for (const delta of ["Mock", " server", " turn", " complete", "!"]) {
+        writeMessage({
+          method: "item/agentMessage/delta",
+          params: {
+            delta,
+            itemId: "item-1",
+            threadId: "thread-1",
+            turnId: "turn-1",
+          },
+        });
+      }
+      respond(message.id as number | string, {
+        turn: {
+          id: "turn-1",
+          items: [],
+          status: "completed",
+        },
+      });
+      return;
+    }
     default: {
       if (message.id !== undefined) {
         respondError(message.id as number | string, -32601, `Unhandled request: ${method}`);

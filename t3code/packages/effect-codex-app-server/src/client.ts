@@ -4,11 +4,13 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stdio from "effect/Stdio";
+import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import * as CodexRpc from "./_generated/meta.gen.ts";
 import * as CodexError from "./errors.ts";
 import * as CodexProtocol from "./protocol.ts";
+import * as CodexStreaming from "./streaming.ts";
 import {
   decodeNotificationPayload,
   decodeOptionalPayload,
@@ -42,6 +44,14 @@ export interface CodexAppServerClientShape {
     method: M,
     payload: CodexRpc.ClientRequestParamsByMethod[M],
   ) => Effect.Effect<CodexRpc.ClientRequestResponsesByMethod[M], CodexError.CodexAppServerError>;
+  readonly streamRequest: <M extends CodexRpc.ClientRequestMethod>(
+    method: M,
+    payload: CodexRpc.ClientRequestParamsByMethod[M],
+    options?: CodexStreaming.CodexStreamRequestOptions,
+  ) => Stream.Stream<
+    CodexStreaming.CodexStreamEvent<CodexRpc.ClientRequestResponsesByMethod[M]>,
+    CodexError.CodexAppServerError
+  >;
   readonly notify: <M extends CodexRpc.ClientNotificationMethod>(
     method: M,
     payload: CodexRpc.ClientNotificationParamsByMethod[M],
@@ -91,6 +101,7 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
 ): Effect.fn.Return<CodexAppServerClientShape, never, Scope.Scope> {
   const requestHandlers = new Map<string, ServerRequestHandler>();
   const notificationHandlers = new Map<string, Array<ServerNotificationHandler>>();
+  const streamListeners = new Set<CodexStreaming.CodexStreamNotificationListener>();
   let unknownRequestHandler:
     | ((method: string, params: unknown) => Effect.Effect<unknown, CodexError.CodexAppServerError>)
     | undefined;
@@ -137,7 +148,7 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
       >
     | undefined => CodexRpc.CLIENT_NOTIFICATION_PARAMS[method] as never;
 
-  const dispatchNotification = (
+  const dispatchNotificationHandlers = (
     notification: CodexProtocol.CodexAppServerIncomingNotification,
   ): Effect.Effect<void, never> => {
     const schema =
@@ -162,6 +173,21 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
           Effect.catch(() => Effect.void),
         )
       : Effect.void;
+  };
+
+  const dispatchNotification = (
+    notification: CodexProtocol.CodexAppServerIncomingNotification,
+  ): Effect.Effect<void, never> => {
+    const listeners = [...streamListeners];
+    const handlers = dispatchNotificationHandlers(notification);
+    if (listeners.length === 0) {
+      return handlers;
+    }
+    // Streaming listeners may suspend on a bounded buffer, pausing the read
+    // loop until the consumer catches up (backpressure).
+    return Effect.forEach(listeners, (listener) => listener(notification), {
+      discard: true,
+    }).pipe(Effect.andThen(handlers));
   };
 
   const dispatchRequest = (
@@ -210,6 +236,26 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
       ),
     );
 
+  const streamRequest = <M extends CodexRpc.ClientRequestMethod>(
+    method: M,
+    payload: CodexRpc.ClientRequestParamsByMethod[M],
+    options?: CodexStreaming.CodexStreamRequestOptions,
+  ) =>
+    CodexStreaming.streamRequest(
+      {
+        request,
+        addNotificationListener: (listener) => {
+          streamListeners.add(listener);
+        },
+        removeNotificationListener: (listener) => {
+          streamListeners.delete(listener);
+        },
+      },
+      method,
+      payload,
+      options,
+    );
+
   const notify = <M extends CodexRpc.ClientNotificationMethod>(
     method: M,
     payload: CodexRpc.ClientNotificationParamsByMethod[M],
@@ -228,6 +274,7 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
       respondError: transport.respondError,
     },
     request,
+    streamRequest,
     notify,
     handleServerRequest: (method, handler) =>
       Effect.sync(() => {
