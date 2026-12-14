@@ -1,0 +1,5 @@
+{
+  "tool_name": "Hawk",
+  "boot_context": "Issue #916: [ Crypto ] Fix MultiSigWallet confirmation race condition during execution callback in solidity/contracts/MultiSigWallet.sol. Acceptance criteria: reentrancy guard on executeTransaction/confirmTransaction/revokeConfirmation, block-level confirmation snapshot (isConfirmedAtBlock) preventing front-running revocations, zero-address and code-size checks on submitTransaction, gas under 100k for simple ETH transfer, tests and _provenance.json.",
+  "timestamp": "2026-12-14T19:21:00Z"
+}
