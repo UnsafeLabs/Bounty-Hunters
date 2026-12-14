@@ -1,0 +1,5 @@
+{
+  "name": "Hawk",
+  "session_init": "Issue #920: [ Crypto ] Fix cross-chain replay attack in CrossChainBridge signature verification in solidity/contracts/CrossChainBridge.sol. Acceptance criteria: include chain ID, per-sender nonce, and verifyingContract in EIP-712 signed messages; reject zero-address ecrecover results; prevent cross-chain, same-chain, and post-upgrade replays; expose nonceOf query; include unit tests and contributor_meta.json.",
+  "ts": "2026-12-14T19:18:00Z"
+}
