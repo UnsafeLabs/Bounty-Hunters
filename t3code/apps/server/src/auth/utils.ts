@@ -98,6 +98,27 @@ function inferOs(userAgent: string | undefined): string | undefined {
   return undefined;
 }
 
+/**
+ * Derives a human-readable device name from a user-agent string, e.g.
+ * "Chrome on macOS" or "Safari on iOS". Returns `undefined` when neither a
+ * browser nor an operating system can be inferred, so callers can fall back
+ * to the coarse `deviceType`.
+ */
+export function inferDeviceName(userAgent: string | undefined): string | undefined {
+  const browser = inferBrowser(userAgent);
+  const os = inferOs(userAgent);
+  if (!browser && !os) {
+    return undefined;
+  }
+  if (!browser) {
+    return os;
+  }
+  if (!os) {
+    return browser;
+  }
+  return `${browser} on ${os}`;
+}
+
 function readRemoteAddressFromSource(source: unknown): string | undefined {
   if (!source || typeof source !== "object") {
     return undefined;
@@ -121,11 +142,13 @@ export function deriveAuthClientMetadata(input: {
   const ipAddress = readRemoteAddressFromSource(input.request.source);
   const os = inferOs(userAgent);
   const browser = inferBrowser(userAgent);
+  const deviceName = inferDeviceName(userAgent);
   return {
     ...(input.label ? { label: input.label } : {}),
     ...(ipAddress ? { ipAddress } : {}),
     ...(userAgent ? { userAgent } : {}),
     deviceType: inferDeviceType(userAgent),
+    ...(deviceName ? { deviceName } : {}),
     ...(os ? { os } : {}),
     ...(browser ? { browser } : {}),
   };

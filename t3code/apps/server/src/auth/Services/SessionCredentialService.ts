@@ -76,11 +76,40 @@ export interface SessionCredentialServiceShape {
     ReadonlyArray<AuthClientSession>,
     SessionCredentialError
   >;
+  /**
+   * Lists all active (non-revoked, unexpired) sessions for the current user,
+   * most recently active first, ordered by `lastActiveAt` descending with
+   * `issuedAt` as the fallback for sessions that have not recorded activity.
+   */
+  readonly listSessions: () => Effect.Effect<
+    ReadonlyArray<AuthClientSession>,
+    SessionCredentialError
+  >;
   readonly streamChanges: Stream.Stream<SessionCredentialChange>;
   readonly revoke: (sessionId: AuthSessionId) => Effect.Effect<boolean, SessionCredentialError>;
+  /**
+   * Marks a session as revoked; its credentials fail authentication from that
+   * point on.
+   */
+  readonly revokeSession: (
+    sessionId: AuthSessionId,
+  ) => Effect.Effect<boolean, SessionCredentialError>;
   readonly revokeAllExcept: (
     sessionId: AuthSessionId,
   ) => Effect.Effect<number, SessionCredentialError>;
+  /**
+   * Revokes every session except the given current one, keeping only the
+   * current session active. Returns how many sessions were revoked.
+   */
+  readonly revokeAllOtherSessions: (
+    currentSessionId: AuthSessionId,
+  ) => Effect.Effect<number, SessionCredentialError>;
+  /**
+   * Records activity for a session, debouncing `last_active_at` writes to the
+   * database to at most one write per session per 5 minute window so
+   * per-request tracking does not cause excessive writes.
+   */
+  readonly trackActivity: (sessionId: AuthSessionId) => Effect.Effect<void, never>;
   readonly markConnected: (sessionId: AuthSessionId) => Effect.Effect<void, never>;
   readonly markDisconnected: (sessionId: AuthSessionId) => Effect.Effect<void, never>;
 }

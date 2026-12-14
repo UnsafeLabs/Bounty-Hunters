@@ -161,6 +161,7 @@ export const AuthClientMetadata = Schema.Struct({
   ipAddress: Schema.optionalKey(TrimmedNonEmptyString),
   userAgent: Schema.optionalKey(TrimmedNonEmptyString),
   deviceType: AuthClientMetadataDeviceType,
+  deviceName: Schema.optionalKey(TrimmedNonEmptyString),
   os: Schema.optionalKey(TrimmedNonEmptyString),
   browser: Schema.optionalKey(TrimmedNonEmptyString),
 });
@@ -175,6 +176,7 @@ export const AuthClientSession = Schema.Struct({
   issuedAt: Schema.DateTimeUtc,
   expiresAt: Schema.DateTimeUtc,
   lastConnectedAt: Schema.NullOr(Schema.DateTimeUtc),
+  lastActiveAt: Schema.optionalKey(Schema.NullOr(Schema.DateTimeUtc)),
   connected: Schema.Boolean,
   current: Schema.Boolean,
 });

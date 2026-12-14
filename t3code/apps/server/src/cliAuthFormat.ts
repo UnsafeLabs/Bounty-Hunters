@@ -12,6 +12,7 @@ function serializeOptionalFields(values: ReadonlyArray<string | null | undefined
 function formatClientMetadata(metadata: AuthClientMetadata): string {
   const details = serializeOptionalFields([
     metadata.label,
+    metadata.deviceName,
     metadata.deviceType !== "unknown" ? metadata.deviceType : undefined,
     metadata.os,
     metadata.browser,
@@ -160,6 +161,7 @@ export function formatSessionList(
         issuedAt: toIsoString(session.issuedAt),
         expiresAt: toIsoString(session.expiresAt),
         lastConnectedAt: session.lastConnectedAt ? toIsoString(session.lastConnectedAt) : null,
+        lastActiveAt: session.lastActiveAt ? toIsoString(session.lastActiveAt) : null,
       })),
       null,
       2,
@@ -182,6 +184,7 @@ export function formatSessionList(
           `  last connected: ${
             session.lastConnectedAt ? toIsoString(session.lastConnectedAt) : "never"
           }`,
+          `  last active: ${session.lastActiveAt ? toIsoString(session.lastActiveAt) : "never"}`,
           `  expires: ${toIsoString(session.expiresAt)}`,
         ].join(newline),
       )

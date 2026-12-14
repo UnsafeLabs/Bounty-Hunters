@@ -69,6 +69,7 @@ function toClientMetadata(record: {
   readonly ipAddress: string | null;
   readonly userAgent: string | null;
   readonly deviceType: AuthClientMetadata["deviceType"];
+  readonly deviceName: string | null;
   readonly os: string | null;
   readonly browser: string | null;
 }): AuthClientMetadata {
@@ -77,6 +78,7 @@ function toClientMetadata(record: {
     ...(record.ipAddress ? { ipAddress: record.ipAddress } : {}),
     ...(record.userAgent ? { userAgent: record.userAgent } : {}),
     deviceType: record.deviceType,
+    ...(record.deviceName ? { deviceName: record.deviceName } : {}),
     ...(record.os ? { os: record.os } : {}),
     ...(record.browser ? { browser: record.browser } : {}),
   };
@@ -89,12 +91,29 @@ function toAuthClientSession(input: Omit<AuthClientSession, "current">): AuthCli
   };
 }
 
+const ACTIVITY_WRITE_DEBOUNCE = Duration.minutes(5);
+
+/**
+ * Compares two active sessions for the `listSessions` ordering: most recently
+ * active first, falling back to the issue time for sessions that have not
+ * recorded activity yet.
+ */
+const byLastActiveAtDesc = (left: AuthClientSession, right: AuthClientSession) => {
+  const leftActiveAt = (left.lastActiveAt ?? left.issuedAt).epochMilliseconds;
+  const rightActiveAt = (right.lastActiveAt ?? right.issuedAt).epochMilliseconds;
+  return rightActiveAt - leftActiveAt;
+};
+
 export const makeSessionCredentialService = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig;
   const secretStore = yield* ServerSecretStore;
   const authSessions = yield* AuthSessionRepository;
   const signingSecret = yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32);
   const connectedSessionsRef = yield* Ref.make(new Map<string, number>());
+  // Session id -> epoch millis of the most recent `last_active_at` write. Used
+  // to debounce activity tracking so authenticated requests do not cause
+  // excessive database writes.
+  const lastActiveWritesRef = yield* Ref.make(new Map<string, number>());
   const changesPubSub = yield* PubSub.unbounded<SessionCredentialChange>();
   const cookieName = resolveSessionCookieName({
     mode: serverConfig.mode,
@@ -119,6 +138,41 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       sessionId,
     }).pipe(Effect.asVoid);
 
+  const debounceWindowMillis = Duration.toMillis(ACTIVITY_WRITE_DEBOUNCE);
+
+  const trackActivity: SessionCredentialServiceShape["trackActivity"] = (sessionId) =>
+    Clock.currentTimeMillis.pipe(
+      Effect.flatMap((nowMillis) =>
+        Ref.modify(lastActiveWritesRef, (lastWrites) => {
+          const lastWrite = lastWrites.get(sessionId);
+          if (lastWrite !== undefined && nowMillis - lastWrite < debounceWindowMillis) {
+            return [false, lastWrites] as const;
+          }
+          return [true, new Map(lastWrites).set(sessionId, nowMillis)] as const;
+        }),
+      ),
+      Effect.flatMap((shouldWrite) =>
+        shouldWrite
+          ? DateTime.now.pipe(
+              Effect.flatMap((lastActiveAt) =>
+                authSessions.setLastActiveAt({
+                  sessionId,
+                  lastActiveAt,
+                }),
+              ),
+            )
+          : Effect.void,
+      ),
+      Effect.catchCause((cause) =>
+        Effect.logError("Failed to track session activity.").pipe(
+          Effect.annotateLogs({
+            sessionId,
+            cause,
+          }),
+        ),
+      ),
+    );
+
   const loadActiveSession = (sessionId: AuthSessionId) =>
     Effect.gen(function* () {
       const row = yield* authSessions.getById({ sessionId });
@@ -137,6 +191,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
           issuedAt: row.value.issuedAt,
           expiresAt: row.value.expiresAt,
           lastConnectedAt: row.value.lastConnectedAt,
+          lastActiveAt: row.value.lastActiveAt,
           connected: connectedSessions.has(row.value.sessionId),
         }),
       );
@@ -237,6 +292,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
           ipAddress: client.ipAddress ?? null,
           userAgent: client.userAgent ?? null,
           deviceType: client.deviceType,
+          deviceName: client.deviceName ?? null,
           os: client.os ?? null,
           browser: client.browser ?? null,
         },
@@ -253,6 +309,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
           issuedAt,
           expiresAt,
           lastConnectedAt: null,
+          lastActiveAt: null,
           connected: false,
         }),
       );
@@ -337,6 +394,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
               cause,
             }),
       ),
+      Effect.tap((session) => trackActivity(session.sessionId)),
     );
 
   const encodeWsClaims = Schema.encodeEffect(Schema.fromJsonString(WebSocketClaims));
@@ -437,6 +495,7 @@ export const makeSessionCredentialService = Effect.gen(function* () {
               cause,
             }),
       ),
+      Effect.tap((session) => trackActivity(session.sessionId)),
     );
 
   const listActive: SessionCredentialServiceShape["listActive"] = () =>
@@ -455,10 +514,14 @@ export const makeSessionCredentialService = Effect.gen(function* () {
           issuedAt: row.issuedAt,
           expiresAt: row.expiresAt,
           lastConnectedAt: row.lastConnectedAt,
+          lastActiveAt: row.lastActiveAt,
           connected: connectedSessions.has(row.sessionId),
         }),
       );
     }).pipe(Effect.mapError(toSessionCredentialError("Failed to list active sessions.")));
+
+  const listSessions: SessionCredentialServiceShape["listSessions"] = () =>
+    listActive().pipe(Effect.map((sessions) => sessions.toSorted(byLastActiveAtDesc)));
 
   const revoke: SessionCredentialServiceShape["revoke"] = (sessionId) =>
     Effect.gen(function* () {
@@ -473,10 +536,17 @@ export const makeSessionCredentialService = Effect.gen(function* () {
           next.delete(sessionId);
           return next;
         });
+        yield* Ref.update(lastActiveWritesRef, (current) => {
+          const next = new Map(current);
+          next.delete(sessionId);
+          return next;
+        });
         yield* emitRemoved(sessionId);
       }
       return revoked;
     }).pipe(Effect.mapError(toSessionCredentialError("Failed to revoke session.")));
+
+  const revokeSession: SessionCredentialServiceShape["revokeSession"] = revoke;
 
   const revokeAllExcept: SessionCredentialServiceShape["revokeAllExcept"] = (sessionId) =>
     Effect.gen(function* () {
@@ -487,6 +557,13 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       });
       if (revokedSessionIds.length > 0) {
         yield* Ref.update(connectedSessionsRef, (current) => {
+          const next = new Map(current);
+          for (const revokedSessionId of revokedSessionIds) {
+            next.delete(revokedSessionId);
+          }
+          return next;
+        });
+        yield* Ref.update(lastActiveWritesRef, (current) => {
           const next = new Map(current);
           for (const revokedSessionId of revokedSessionIds) {
             next.delete(revokedSessionId);
@@ -505,6 +582,9 @@ export const makeSessionCredentialService = Effect.gen(function* () {
       return revokedSessionIds.length;
     }).pipe(Effect.mapError(toSessionCredentialError("Failed to revoke other sessions.")));
 
+  const revokeAllOtherSessions: SessionCredentialServiceShape["revokeAllOtherSessions"] =
+    revokeAllExcept;
+
   return {
     cookieName,
     issue,
@@ -512,11 +592,15 @@ export const makeSessionCredentialService = Effect.gen(function* () {
     issueWebSocketToken,
     verifyWebSocketToken,
     listActive,
+    listSessions,
     get streamChanges() {
       return Stream.fromPubSub(changesPubSub);
     },
     revoke,
+    revokeSession,
     revokeAllExcept,
+    revokeAllOtherSessions,
+    trackActivity,
     markConnected,
     markDisconnected,
   } satisfies SessionCredentialServiceShape;

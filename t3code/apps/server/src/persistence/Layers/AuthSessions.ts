@@ -21,6 +21,7 @@ import {
   RevokeAuthSessionInput,
   RevokeOtherAuthSessionsInput,
   SetAuthSessionLastConnectedAtInput,
+  TouchAuthSessionLastActiveAtInput,
 } from "../Services/AuthSessions.ts";
 
 const AuthSessionDbRow = Schema.Struct({
@@ -32,11 +33,13 @@ const AuthSessionDbRow = Schema.Struct({
   clientIpAddress: Schema.NullOr(Schema.String),
   clientUserAgent: Schema.NullOr(Schema.String),
   clientDeviceType: Schema.Literals(["desktop", "mobile", "tablet", "bot", "unknown"]),
+  clientDeviceName: Schema.NullOr(Schema.String),
   clientOs: Schema.NullOr(Schema.String),
   clientBrowser: Schema.NullOr(Schema.String),
   issuedAt: Schema.DateTimeUtcFromString,
   expiresAt: Schema.DateTimeUtcFromString,
   lastConnectedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
+  lastActiveAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   revokedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
 });
 
@@ -51,12 +54,14 @@ function toAuthSessionRecord(row: typeof AuthSessionDbRow.Type): typeof AuthSess
       ipAddress: row.clientIpAddress,
       userAgent: row.clientUserAgent,
       deviceType: row.clientDeviceType,
+      deviceName: row.clientDeviceName,
       os: row.clientOs,
       browser: row.clientBrowser,
     },
     issuedAt: row.issuedAt,
     expiresAt: row.expiresAt,
     lastConnectedAt: row.lastConnectedAt,
+    lastActiveAt: row.lastActiveAt,
     revokedAt: row.revokedAt,
   };
 }
@@ -84,10 +89,12 @@ const makeAuthSessionRepository = Effect.gen(function* () {
           client_ip_address,
           client_user_agent,
           client_device_type,
+          client_device_name,
           client_os,
           client_browser,
           issued_at,
           expires_at,
+          last_active_at,
           revoked_at
         )
         VALUES (
@@ -99,61 +106,49 @@ const makeAuthSessionRepository = Effect.gen(function* () {
           ${input.client.ipAddress},
           ${input.client.userAgent},
           ${input.client.deviceType},
+          ${input.client.deviceName},
           ${input.client.os},
           ${input.client.browser},
           ${input.issuedAt},
           ${input.expiresAt},
+          NULL,
           NULL
         )
       `,
   });
 
+  const selectAuthSessionColumns = sql`
+    SELECT
+      session_id AS "sessionId",
+      subject AS "subject",
+      role AS "role",
+      method AS "method",
+      client_label AS "clientLabel",
+      client_ip_address AS "clientIpAddress",
+      client_user_agent AS "clientUserAgent",
+      client_device_type AS "clientDeviceType",
+      client_device_name AS "clientDeviceName",
+      client_os AS "clientOs",
+      client_browser AS "clientBrowser",
+      issued_at AS "issuedAt",
+      expires_at AS "expiresAt",
+      last_connected_at AS "lastConnectedAt",
+      last_active_at AS "lastActiveAt",
+      revoked_at AS "revokedAt"
+    FROM auth_sessions
+  `;
+
   const getSessionRowById = SqlSchema.findOneOption({
     Request: GetAuthSessionByIdInput,
     Result: AuthSessionDbRow,
-    execute: ({ sessionId }) =>
-      sql`
-        SELECT
-          session_id AS "sessionId",
-          subject AS "subject",
-          role AS "role",
-          method AS "method",
-          client_label AS "clientLabel",
-          client_ip_address AS "clientIpAddress",
-          client_user_agent AS "clientUserAgent",
-          client_device_type AS "clientDeviceType",
-          client_os AS "clientOs",
-          client_browser AS "clientBrowser",
-          issued_at AS "issuedAt",
-          expires_at AS "expiresAt",
-          last_connected_at AS "lastConnectedAt",
-          revoked_at AS "revokedAt"
-        FROM auth_sessions
-        WHERE session_id = ${sessionId}
-      `,
+    execute: ({ sessionId }) => sql`${selectAuthSessionColumns} WHERE session_id = ${sessionId}`,
   });
 
   const listActiveSessionRows = SqlSchema.findAll({
     Request: ListActiveAuthSessionsInput,
     Result: AuthSessionDbRow,
     execute: ({ now }) =>
-      sql`
-        SELECT
-          session_id AS "sessionId",
-          subject AS "subject",
-          role AS "role",
-          method AS "method",
-          client_label AS "clientLabel",
-          client_ip_address AS "clientIpAddress",
-          client_user_agent AS "clientUserAgent",
-          client_device_type AS "clientDeviceType",
-          client_os AS "clientOs",
-          client_browser AS "clientBrowser",
-          issued_at AS "issuedAt",
-          expires_at AS "expiresAt",
-          last_connected_at AS "lastConnectedAt",
-          revoked_at AS "revokedAt"
-        FROM auth_sessions
+      sql`${selectAuthSessionColumns}
         WHERE revoked_at IS NULL
           AND expires_at > ${now}
         ORDER BY issued_at DESC, session_id DESC
@@ -166,6 +161,17 @@ const makeAuthSessionRepository = Effect.gen(function* () {
       sql`
         UPDATE auth_sessions
         SET last_connected_at = ${lastConnectedAt}
+        WHERE session_id = ${sessionId}
+          AND revoked_at IS NULL
+      `,
+  });
+
+  const setLastActiveAtRow = SqlSchema.void({
+    Request: TouchAuthSessionLastActiveAtInput,
+    execute: ({ sessionId, lastActiveAt }) =>
+      sql`
+        UPDATE auth_sessions
+        SET last_active_at = ${lastActiveAt}
         WHERE session_id = ${sessionId}
           AND revoked_at IS NULL
       `,
@@ -266,6 +272,16 @@ const makeAuthSessionRepository = Effect.gen(function* () {
       ),
     );
 
+  const setLastActiveAt: AuthSessionRepositoryShape["setLastActiveAt"] = (input) =>
+    setLastActiveAtRow(input).pipe(
+      Effect.mapError(
+        toPersistenceSqlOrDecodeError(
+          "AuthSessionRepository.setLastActiveAt:query",
+          "AuthSessionRepository.setLastActiveAt:encodeRequest",
+        ),
+      ),
+    );
+
   return {
     create,
     getById,
@@ -273,6 +289,7 @@ const makeAuthSessionRepository = Effect.gen(function* () {
     revoke,
     revokeAllExcept,
     setLastConnectedAt,
+    setLastActiveAt,
   } satisfies AuthSessionRepositoryShape;
 });
 
