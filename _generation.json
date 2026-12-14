@@ -1,0 +1,5 @@
+{
+  "agent": "Hawk",
+  "pre_task_context": "Issue #845: [ T3 Code ] Add Effect.Stream-based streaming to Codex integration with backpressure in t3code/packages/effect-codex-app-server. Acceptance criteria: Effect.Stream chunks, Queue.bounded backpressure, 30s chunk warning and 120s timeout failure, AbortSignal cancellation, ordered non-duplicate chunks, runCollect parity with non-streaming request, tests for slow producers, timeouts, and abort scenarios.",
+  "timestamp": "2026-12-14T19:18:00Z"
+}

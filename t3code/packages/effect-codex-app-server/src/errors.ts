@@ -142,7 +142,8 @@ export const CodexAppServerError = Schema.Union([
   CodexAppServerTransportError,
 ]);
 
-export type CodexAppServerError = typeof CodexAppServerError.Type;
+export class CodexAppServerStreamTimeoutError extends Schema.TaggedErrorClass<CodexAppServerStreamTimeoutError>()("CodexAppServerStreamTimeoutError",{timeoutMs:Schema.Number,detail:Schema.String}){override get message(){return this.detail}}
+export type CodexAppServerError = CodexAppServerStreamTimeoutError | typeof CodexAppServerError.Type;
 const isCodexAppServerRequestError = Schema.is(CodexAppServerRequestError);
 
 export function normalizeToRequestError(error: CodexAppServerError): CodexAppServerRequestError {

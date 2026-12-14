@@ -8,6 +8,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 
 import * as CodexRpc from "./_generated/meta.gen.ts";
 import * as CodexError from "./errors.ts";
+import * as CodexStreaming from "./streaming.ts";
 import * as CodexProtocol from "./protocol.ts";
 import {
   decodeNotificationPayload,
@@ -38,6 +39,7 @@ interface CodexAppServerClientRaw {
 
 export interface CodexAppServerClientShape {
   readonly raw: CodexAppServerClientRaw;
+  readonly streamRequest: <M extends CodexRpc.ClientRequestMethod>(method: M, payload: CodexRpc.ClientRequestParamsByMethod[M], options?: CodexStreaming.CodexStreamRequestOptions) => Stream.Stream<CodexStreaming.CodexStreamChunk<M>, CodexError.CodexAppServerError>;
   readonly request: <M extends CodexRpc.ClientRequestMethod>(
     method: M,
     payload: CodexRpc.ClientRequestParamsByMethod[M],
@@ -218,6 +220,7 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
       Effect.flatMap((encoded) => transport.notify(method, encoded)),
     );
 
+  const streamRequest = <M extends CodexRpc.ClientRequestMethod>(method: M, payload: CodexRpc.ClientRequestParamsByMethod[M], streamOptions?: CodexStreaming.CodexStreamRequestOptions) => CodexStreaming.createBoundedStreamFromEvents({ executeRequest: () => request(method, payload), subscribeDeltas: (onDelta) => Effect.sync(() => { const prev = unknownNotificationHandler; unknownNotificationHandler = (m, pr) => onDelta(m, pr).pipe(Effect.andThen(prev ? prev(m, pr) : Effect.void)); return () => { unknownNotificationHandler = prev; }; }), options: streamOptions });
   return CodexAppServerClient.of({
     raw: {
       notifications: transport.incomingNotifications,
@@ -227,6 +230,7 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
       respond: transport.respond,
       respondError: transport.respondError,
     },
+    streamRequest,
     request,
     notify,
     handleServerRequest: (method, handler) =>
