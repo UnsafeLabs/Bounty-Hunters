@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 
 import * as AcpAgent from "../../src/agent.ts";
+import * as AcpError from "../../src/errors.ts";
 
 if (process.env.ACP_MOCK_MALFORMED_OUTPUT === "1") {
   process.stdout.write("{not-json}\n");
@@ -15,7 +16,9 @@ if (process.env.ACP_MOCK_EXIT_IMMEDIATELY_CODE !== undefined) {
   process.exit(Number(process.env.ACP_MOCK_EXIT_IMMEDIATELY_CODE));
 }
 
-const sessionId = "mock-session-1";
+let sessionCounter = 0;
+let authAttempts = 0;
+let promptAttempts = 0;
 
 const program = Effect.gen(function* () {
   const agent = yield* AcpAgent.AcpAgent;
@@ -35,29 +38,40 @@ const program = Effect.gen(function* () {
     }),
   );
 
-  yield* agent.handleAuthenticate(() => Effect.succeed({}));
+  yield* agent.handleAuthenticate(() => {
+    authAttempts++;
+    if (process.env.ACP_MOCK_FAIL_REAUTH === "1" && authAttempts > 1) {
+      return Effect.fail(AcpError.AcpRequestError.authRequired("re-authentication failed"));
+    }
+    return Effect.succeed({});
+  });
   yield* agent.handleLogout(() => Effect.succeed({}));
   yield* agent.handleCreateSession(() =>
     Effect.succeed({
-      sessionId,
+      sessionId: `mock-session-${++sessionCounter}`,
     }),
   );
   yield* agent.handleLoadSession(() => Effect.succeed({}));
+  yield* agent.handleCloseSession(() => Effect.succeed({}));
   yield* agent.handleListSessions(() =>
     Effect.succeed({
       sessions: [
         {
-          sessionId,
+          sessionId: "mock-session-1",
           cwd: process.cwd(),
         },
       ],
     }),
   );
 
-  yield* agent.handlePrompt(() =>
-    Effect.gen(function* () {
+  yield* agent.handlePrompt(() => {
+    if (process.env.ACP_MOCK_EXPIRE_SESSION === "1" && ++promptAttempts === 1) {
+      return Effect.fail(AcpError.AcpRequestError.authRequired("session expired"));
+    }
+    const activeSessionId = `mock-session-${sessionCounter}`;
+    return Effect.gen(function* () {
       yield* agent.client.requestPermission({
-        sessionId,
+        sessionId: activeSessionId,
         options: [
           {
             optionId: "allow",
@@ -72,7 +86,7 @@ const program = Effect.gen(function* () {
       });
 
       yield* agent.client.elicit({
-        sessionId,
+        sessionId: activeSessionId,
         message: "Need confirmation before continuing.",
         mode: "form",
         requestedSchema: {
@@ -89,7 +103,7 @@ const program = Effect.gen(function* () {
       });
 
       yield* agent.client.sessionUpdate({
-        sessionId,
+        sessionId: activeSessionId,
         update: {
           sessionUpdate: "plan",
           entries: [
@@ -117,8 +131,8 @@ const program = Effect.gen(function* () {
       return {
         stopReason: "end_turn" as const,
       };
-    }),
-  );
+    });
+  });
 
   yield* agent.handleUnknownExtRequest((method, params) =>
     Effect.succeed({

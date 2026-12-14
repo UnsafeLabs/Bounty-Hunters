@@ -10,6 +10,7 @@ import * as RpcServer from "effect/unstable/rpc/RpcServer";
 import { ChildProcessSpawner } from "effect/unstable/process";
 
 import * as AcpError from "./errors.ts";
+import * as AcpAuth from "./auth.ts";
 import * as AcpProtocol from "./protocol.ts";
 import * as AcpRpcs from "./rpc.ts";
 import * as AcpSchema from "./_generated/schema.gen.ts";
@@ -26,6 +27,19 @@ export interface AcpClientOptions {
   readonly logIncoming?: boolean;
   readonly logOutgoing?: boolean;
   readonly logger?: (event: AcpProtocol.AcpProtocolLogEvent) => Effect.Effect<void, never>;
+  /**
+   * Fires with the id of the expired session before automatic
+   * re-authentication begins, allowing custom handling of the expiry.
+   */
+  readonly onSessionExpired?: (sessionId: string) => Effect.Effect<void>;
+  /**
+   * Exchanges the stored refresh token for a fresh token pair when the
+   * session expires. When omitted, re-authentication re-issues the ACP
+   * `authenticate` method with the last used auth method id.
+   */
+  readonly refreshTokens?: (
+    refreshToken: string | undefined,
+  ) => Effect.Effect<AcpAuth.AcpTokenPair, AcpError.AcpError>;
 }
 
 type AcpClientRaw = {
@@ -36,6 +50,12 @@ type AcpClientRaw = {
 
 export interface AcpClientShape {
   readonly raw: AcpClientRaw;
+  /**
+   * Authentication state of the client: the separately stored access and
+   * refresh tokens, the active session id, and the automatic re-authentication
+   * flow used by the agent methods on `401`/`auth_required` responses.
+   */
+  readonly auth: AcpAuth.SessionAuth;
   readonly agent: {
     /**
      * Initializes the ACP session and negotiates capabilities.
@@ -456,26 +476,120 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
     generateRequestId: () => nextRpcRequestId++ as never,
   }).pipe(Effect.provideService(RpcClient.Protocol, transport.clientProtocol));
 
+  // Client state used to re-establish a session after automatic re-auth.
+  let authMethodId: string | undefined;
+  let sessionRequest: AcpSchema.NewSessionRequest | undefined;
+
+  const reauthenticate = (refreshToken: string | undefined) => {
+    if (options.refreshTokens !== undefined) {
+      return options.refreshTokens(refreshToken);
+    }
+    if (authMethodId === undefined) {
+      return Effect.fail(
+        new AcpError.AcpAuthenticationError({
+          detail:
+            "Cannot re-authenticate the ACP session: no authentication method has been used. Call `authenticate` first or provide a `refreshTokens` handler.",
+        }),
+      );
+    }
+    // Default re-authentication re-issues the ACP `authenticate` method; the
+    // agent manages its own tokens in this mode.
+    return callRpc(rpc[AGENT_METHODS.authenticate]({ methodId: authMethodId })).pipe(
+      Effect.as(undefined),
+    );
+  };
+
+  const auth = yield* AcpAuth.makeSessionAuth({
+    releaseSession: (sessionId) =>
+      callRpc(rpc[AGENT_METHODS.session_close]({ sessionId })).pipe(Effect.asVoid),
+    reauthenticate,
+    openSession: () =>
+      sessionRequest === undefined
+        ? Effect.fail(
+            new AcpError.AcpAuthenticationError({
+              detail:
+                "Cannot re-authenticate the ACP session: no session has been created to re-establish.",
+            }),
+          )
+        : callRpc(rpc[AGENT_METHODS.session_new](sessionRequest)).pipe(
+            Effect.map((response) => response.sessionId),
+          ),
+    ...(options.onSessionExpired !== undefined
+      ? { onSessionExpired: options.onSessionExpired }
+      : {}),
+  });
+
   return AcpClient.of({
     raw: {
       notifications: transport.incoming,
       request: transport.request,
       notify: transport.notify,
     },
+    auth,
     agent: {
       initialize: (payload) => callRpc(rpc[AGENT_METHODS.initialize](payload)),
-      authenticate: (payload) => callRpc(rpc[AGENT_METHODS.authenticate](payload)),
+      authenticate: (payload) =>
+        callRpc(rpc[AGENT_METHODS.authenticate](payload)).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              authMethodId = payload.methodId;
+            }),
+          ),
+        ),
       logout: (payload) => callRpc(rpc[AGENT_METHODS.logout](payload)),
-      createSession: (payload) => callRpc(rpc[AGENT_METHODS.session_new](payload)),
-      loadSession: (payload) => callRpc(rpc[AGENT_METHODS.session_load](payload)),
+      createSession: (payload) =>
+        callRpc(rpc[AGENT_METHODS.session_new](payload)).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              sessionRequest = payload;
+            }),
+          ),
+          Effect.tap((response) => auth.setSession(response.sessionId)),
+        ),
+      loadSession: (payload) =>
+        callRpc(rpc[AGENT_METHODS.session_load](payload)).pipe(
+          Effect.tap(() => auth.setSession(payload.sessionId)),
+        ),
       listSessions: (payload) => callRpc(rpc[AGENT_METHODS.session_list](payload)),
-      forkSession: (payload) => callRpc(rpc[AGENT_METHODS.session_fork](payload)),
-      resumeSession: (payload) => callRpc(rpc[AGENT_METHODS.session_resume](payload)),
+      forkSession: (payload) =>
+        callRpc(rpc[AGENT_METHODS.session_fork](payload)).pipe(
+          Effect.tap((response) => auth.setSession(response.sessionId)),
+        ),
+      resumeSession: (payload) =>
+        callRpc(rpc[AGENT_METHODS.session_resume](payload)).pipe(
+          Effect.tap(() => auth.setSession(payload.sessionId)),
+        ),
       closeSession: (payload) => callRpc(rpc[AGENT_METHODS.session_close](payload)),
-      setSessionModel: (payload) => callRpc(rpc[AGENT_METHODS.session_set_model](payload)),
+      // Mid-conversation calls are wrapped with automatic re-authentication:
+      // a 401/auth_required response triggers a single-retry re-auth and the
+      // request is replayed against the replacement session.
+      setSessionModel: (payload) =>
+        auth.run((sessionId) =>
+          callRpc(
+            rpc[AGENT_METHODS.session_set_model]({
+              ...payload,
+              sessionId: sessionId ?? payload.sessionId,
+            }),
+          ),
+        ),
       setSessionConfigOption: (payload) =>
-        callRpc(rpc[AGENT_METHODS.session_set_config_option](payload)),
-      prompt: (payload) => callRpc(rpc[AGENT_METHODS.session_prompt](payload)),
+        auth.run((sessionId) =>
+          callRpc(
+            rpc[AGENT_METHODS.session_set_config_option]({
+              ...payload,
+              sessionId: sessionId ?? payload.sessionId,
+            }),
+          ),
+        ),
+      prompt: (payload) =>
+        auth.run((sessionId) =>
+          callRpc(
+            rpc[AGENT_METHODS.session_prompt]({
+              ...payload,
+              sessionId: sessionId ?? payload.sessionId,
+            }),
+          ),
+        ),
       cancel: (payload) => transport.notify(AGENT_METHODS.session_cancel, payload),
     },
     handleRequestPermission: (handler) =>

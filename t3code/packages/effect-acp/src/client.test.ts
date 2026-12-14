@@ -375,6 +375,130 @@ it.layer(NodeServices.layer)("effect-acp client", (it) => {
     }),
   );
 
+  it.effect("re-authenticates and replays the prompt when the session expires", () =>
+    Effect.gen(function* () {
+      const expiredSessions = yield* Ref.make<Array<string>>([]);
+      const handle = yield* makeHandle({ ACP_MOCK_EXPIRE_SESSION: "1" });
+      const scope = yield* Scope.make();
+      const acpLayer = AcpClient.layerChildProcess(handle, {
+        onSessionExpired: (sessionId) =>
+          Ref.update(expiredSessions, (current) => [...current, sessionId]),
+      });
+      const context = yield* Layer.buildWithScope(acpLayer, scope);
+
+      const trackedSessionId = yield* Effect.gen(function* () {
+        const acp = yield* AcpClient.AcpClient;
+
+        yield* acp.handleRequestPermission(() =>
+          Effect.succeed({
+            outcome: {
+              outcome: "selected",
+              optionId: "allow",
+            },
+          }),
+        );
+        yield* acp.handleElicitation(() =>
+          Effect.succeed({
+            action: {
+              action: "accept",
+              content: {
+                approved: true,
+              },
+            },
+          }),
+        );
+        yield* acp.handleExtRequest(
+          "x/typed_request",
+          Schema.Struct({ message: Schema.String }),
+          () => Effect.succeed({ ok: true }),
+        );
+
+        yield* acp.agent.initialize({
+          protocolVersion: 1,
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false,
+          },
+          clientInfo: {
+            name: "effect-acp-test",
+            version: "0.0.0",
+          },
+        });
+        yield* acp.agent.authenticate({ methodId: "cursor_login" });
+
+        const session = yield* acp.agent.createSession({
+          cwd: process.cwd(),
+          mcpServers: [],
+        });
+        assert.equal(session.sessionId, "mock-session-1");
+
+        const prompt = yield* acp.agent.prompt({
+          sessionId: session.sessionId,
+          prompt: [{ type: "text", text: "hello" }],
+        });
+        assert.equal(prompt.stopReason, "end_turn");
+
+        return yield* acp.auth.sessionId;
+      }).pipe(Effect.provide(context), Effect.ensuring(Scope.close(scope, Exit.void)));
+
+      assert.deepEqual(yield* Ref.get(expiredSessions), ["mock-session-1"]);
+      // The prompt was replayed against the replacement session.
+      assert.equal(trackedSessionId, "mock-session-2");
+    }),
+  );
+
+  it.effect("propagates the re-authentication error when re-auth fails", () =>
+    Effect.gen(function* () {
+      const expiredSessions = yield* Ref.make<Array<string>>([]);
+      const handle = yield* makeHandle({
+        ACP_MOCK_EXPIRE_SESSION: "1",
+        ACP_MOCK_FAIL_REAUTH: "1",
+      });
+      const scope = yield* Scope.make();
+      const acpLayer = AcpClient.layerChildProcess(handle, {
+        onSessionExpired: (sessionId) =>
+          Ref.update(expiredSessions, (current) => [...current, sessionId]),
+      });
+      const context = yield* Layer.buildWithScope(acpLayer, scope);
+
+      const result = yield* Effect.gen(function* () {
+        const acp = yield* AcpClient.AcpClient;
+
+        yield* acp.agent.initialize({
+          protocolVersion: 1,
+          clientCapabilities: {
+            fs: { readTextFile: false, writeTextFile: false },
+            terminal: false,
+          },
+          clientInfo: {
+            name: "effect-acp-test",
+            version: "0.0.0",
+          },
+        });
+        yield* acp.agent.authenticate({ methodId: "cursor_login" });
+
+        const session = yield* acp.agent.createSession({
+          cwd: process.cwd(),
+          mcpServers: [],
+        });
+
+        return yield* Effect.exit(
+          acp.agent.prompt({
+            sessionId: session.sessionId,
+            prompt: [{ type: "text", text: "hello" }],
+          }),
+        );
+      }).pipe(Effect.provide(context), Effect.ensuring(Scope.close(scope, Exit.void)));
+
+      assert.deepEqual(yield* Ref.get(expiredSessions), ["mock-session-1"]);
+      if (result._tag !== "Failure") {
+        assert.fail("Expected prompt to fail when re-authentication fails");
+      }
+      const rendered = Cause.pretty(result.cause);
+      assert.include(rendered, "re-authentication failed");
+    }),
+  );
+
   it.effect("uses distinct ids for RPC calls and extension requests", () =>
     Effect.gen(function* () {
       const { stdio, input, output } = yield* makeInMemoryStdio();
