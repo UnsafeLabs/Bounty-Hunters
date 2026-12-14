@@ -1,0 +1,5 @@
+{
+  "tool": "Hawk",
+  "platform_config": "Issue #912: [ Crypto ] Fix tx.origin phishing vulnerability in GovernanceToken delegation in solidity/contracts/GovernanceToken.sol. Acceptance criteria: remove all tx.origin usages in delegateVote, revokeDelegate, and snapshot; replace with msg.sender and OpenZeppelin Ownable onlyOwner modifier; add explicit msg.sender != address(0) guard; prevent double voting power after delegation; include phishing relay test and solidity/contracts/_attribution.json.",
+  "date": "2026-12-14T19:29:00Z"
+}
